@@ -12,7 +12,7 @@
  * recipe says, and a unit a household adds to it has no magnitude Norish
  * could price with. A unit this table does not know prices as one pack.
  */
-import unitsMap from "@norish/config/units.default.json";
+import unitsMap from "@norish/config/units.default.json" with { type: "json" };
 
 import { foldUnitWord } from "./unit-localization";
 
@@ -82,7 +82,7 @@ const TABLE: UnitEntry[] = [
       "кг",
       "킬로그램",
     ],
-    mapIds: [],
+    mapIds: ["kilogram"],
   },
   {
     id: "milligram",
@@ -246,6 +246,17 @@ const BY_ID = new Map(TABLE.map((entry) => [entry.id, entry] as const));
 export function isMeasure(unit: ResolvedUnit | null | undefined): boolean {
   return unit?.family === "mass" || unit?.family === "volume";
 }
+
+/** The metric units of measure; a recipe never writes these as a fraction. */
+export const METRIC_UNITS: ReadonlySet<UnitId> = new Set([
+  "gram",
+  "kilogram",
+  "milligram",
+  "milliliter",
+  "centiliter",
+  "deciliter",
+  "liter",
+]);
 
 /** The units-map entries that spell a weight or a volume: "gram", "tablespoon", "heaping_teaspoon". */
 export const MEASURE_MAP_IDS: ReadonlySet<string> = new Set(

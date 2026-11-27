@@ -7,11 +7,13 @@ import { dbLogger } from "@norish/shared-server/logger";
  * The Dessert category first shipped in this fork as migration 0055, stamped
  * 2026-10-11 — newer than upstream's own 0055–0073. Drizzle only applies
  * migrations stamped after the newest one it has recorded, so a database that
- * ran that 0055 would silently skip all of upstream's.
+ * ran that 0055 would silently skip all of upstream's. Forgetting the old
+ * record puts the newest recorded migration back at 0054, and the skipped ones
+ * apply in order.
  *
- * The migration now runs last as 0074 (`ADD VALUE IF NOT EXISTS`, so it is a
- * no-op where Dessert exists). Forgetting the old record puts the newest
- * recorded migration back at 0054, and the skipped ones apply in order.
+ * Dessert itself needs no migration of its own any more: upstream's 0085 turns
+ * categories into rows, and this fork's copy of it keeps every value a recipe
+ * holds (Dessert included) instead of only the four built-ins.
  */
 export const RETIRED_DESSERT_MIGRATION_MILLIS = 1791677812090;
 

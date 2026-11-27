@@ -4,8 +4,8 @@ import type { TimerKeywordsConfig } from "@norish/config/zod/server-config";
 import {
   ContentIndicatorsSchema,
   IngredientWordsMapSchema,
-  PromptsConfigInputSchema,
-  RecurrenceConfigSchema,
+  PromptsConfigSchema,
+  RecurrenceLocalesSchema,
   ServerConfigKeys,
   TimerKeywordsInputSchema,
   UnitsMapSchema,
@@ -15,6 +15,7 @@ import { getEffectivePrompts, loadDefaultPrompts } from "@norish/shared-server/a
 import { pruneToOverrides } from "@norish/shared-server/ai/prompts/overrides";
 import { forgetSpellingRules } from "@norish/shared-server/ingredients/resolver";
 import { trpcLogger as log } from "@norish/shared-server/logger";
+import { config } from "@norish/shared-server/realtime/config";
 
 import { adminProcedure } from "../../middleware";
 import { router } from "../../trpc";
@@ -77,6 +78,7 @@ const updateUnits = adminProcedure.input(z.string()).mutation(async ({ input, ct
     false
   );
   forgetSpellingRules();
+  void config.publish("changed", {}, undefined);
 
   return { success: true };
 });
@@ -110,13 +112,14 @@ const updateIngredientWords = adminProcedure.input(z.string()).mutation(async ({
     false
   );
   forgetSpellingRules();
+  void config.publish("changed", {}, undefined);
 
   return { success: true };
 });
 
 /**
- * Update recurrence config.
- * Accepts a JSON string that gets parsed and validated.
+ * Update the recurrence words per language. Accepts a JSON string, parsed and validated, and
+ * marks the words as the administrator's, so a release's new words no longer replace them.
  */
 const updateRecurrenceConfig = adminProcedure.input(z.string()).mutation(async ({ input, ctx }) => {
   log.info({ userId: ctx.user.id }, "Updating recurrence config");
@@ -129,13 +132,19 @@ const updateRecurrenceConfig = adminProcedure.input(z.string()).mutation(async (
     return { success: false, error: "Invalid JSON format" };
   }
 
-  const result = RecurrenceConfigSchema.safeParse(parsed);
+  const result = RecurrenceLocalesSchema.safeParse(parsed);
 
   if (!result.success) {
     return { success: false, error: result.error.message };
   }
 
-  await setConfig(ServerConfigKeys.RECURRENCE_CONFIG, result.data, ctx.user.id, false);
+  await setConfig(
+    ServerConfigKeys.RECURRENCE_CONFIG,
+    { locales: result.data, isOverridden: true },
+    ctx.user.id,
+    false
+  );
+  void config.publish("changed", {}, undefined);
 
   return { success: true };
 });
@@ -159,20 +168,18 @@ const getPrompts = adminProcedure.query(async () => {
  * never pins prompts the administrator did not change — and reverting a
  * prompt to the default text un-pins it.
  */
-const updatePrompts = adminProcedure
-  .input(PromptsConfigInputSchema)
-  .mutation(async ({ input, ctx }) => {
-    const { overrides } = pruneToOverrides(input, loadDefaultPrompts());
+const updatePrompts = adminProcedure.input(PromptsConfigSchema).mutation(async ({ input, ctx }) => {
+  const overrides = pruneToOverrides(input, loadDefaultPrompts());
 
-    log.info(
-      { userId: ctx.user.id, overriddenFields: Object.keys(overrides) },
-      "Updating prompts config"
-    );
+  log.info(
+    { userId: ctx.user.id, overriddenFields: Object.keys(overrides) },
+    "Updating prompts config"
+  );
 
-    await setConfig(ServerConfigKeys.PROMPTS, overrides, ctx.user.id, false);
+  await setConfig(ServerConfigKeys.PROMPTS, overrides, ctx.user.id, false);
 
-    return { success: true };
-  });
+  return { success: true };
+});
 
 /**
  * Get timer keywords config.
@@ -198,6 +205,7 @@ const updateTimerKeywords = adminProcedure
       ctx.user.id,
       false
     );
+    void config.publish("changed", {}, undefined);
 
     return { success: true };
   });

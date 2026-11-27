@@ -1,12 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { serverPackage } from "@/lib/server-package";
 
-import {
-  ICON_FILE_PATTERN,
-  iconSetDir,
-  ownIconsDir,
-} from "@norish/shared-server/media/ingredient-icon";
+const { ICON_FILE_PATTERN, iconSetDir, ownIconsDir } = await serverPackage<
+  typeof import("@norish/shared-server/media/ingredient-icon")
+>("@norish/shared-server/media/ingredient-icon");
 
 export const runtime = "nodejs";
 
@@ -17,7 +16,7 @@ export const runtime = "nodejs";
  * and carries no household's data, so the route sits outside the auth proxy
  * and a shared recipe read signed out shows its icons too.
  */
-export async function GET(_req: Request, { params }: { params: Promise<{ file: string }> }) {
+export async function GET(_req: Request, { params }: RouteContext<"/ingredient-icons/[file]">) {
   const { file } = await params;
 
   if (!ICON_FILE_PATTERN.test(file)) {

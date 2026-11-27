@@ -1,18 +1,5 @@
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  ilike,
-  inArray,
-  isNull,
-  like,
-  lte,
-  notInArray,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
 import z from "zod";
 
 import type { RecipePermissionPolicy } from "@norish/config/zod/server-config";
@@ -30,6 +17,7 @@ import type {
 } from "@norish/shared/contracts/dto/recipe-ingredient";
 import type { StepDto, StepInsertDto } from "@norish/shared/contracts/dto/steps";
 import type { FilterMode, SearchField, SortOrder } from "@norish/shared/contracts/store-types";
+import type { LineJoin } from "@norish/shared/lib/line-foods";
 import {
   DEFAULT_RECIPE_PERMISSION_POLICY,
   ServerConfigKeys,
@@ -37,10 +25,13 @@ import {
 import { db } from "@norish/db/drizzle";
 import { dbLogger } from "@norish/db/logger";
 import { stripHtmlTags } from "@norish/shared/lib/helpers";
+import { viewerAndHouseholdIds } from "@norish/shared/lib/household";
+import { joinOf } from "@norish/shared/lib/line-foods";
 import { normalizeOriginCountry } from "@norish/shared/lib/recipe-enrichment";
+import { hasSearchText, searchTerms } from "@norish/shared/lib/search-terms";
 import { normalizeUnit } from "@norish/shared/lib/unit-localization";
 
-import type { IngredientResolutions } from "./ingredients";
+import type { IngredientResolutions, LineFoods, NewRecipeLine } from "./ingredients";
 import type { MutationOutcome } from "./mutation-outcomes";
 import type { StepInsertWithImages } from "./steps";
 import {
@@ -63,13 +54,21 @@ import {
   FullRecipeUpdateSchema,
   RecipeDashboardSchema,
 } from "../zodSchemas";
+import {
+  attachCategoriesToRecipeByInputTx,
+  RECIPE_CATEGORY_NAMES_SQL,
+  recipeInAnyCategorySql,
+} from "./categories";
 import { replaceRecipeCuisinesTx } from "./cuisines";
 import {
   attachIngredientsToRecipeByInputTx,
   getUnitsForNormalization,
+  insertRecipeLinesTx,
   resolvedRecipeLineValues,
+  writeRecipeLineFoodsTx,
 } from "./ingredients";
 import { appliedOutcome, staleOutcome } from "./mutation-outcomes";
+import { pantryCoverageSql } from "./pantry-coverage";
 import { PRIMARY_IMAGE_SQL } from "./recipe-primary-image";
 import { getConfig } from "./server-config";
 import {
@@ -99,7 +98,7 @@ function nonEmpty(s: string | null | undefined): s is string {
 }
 
 export async function GetTotalRecipeCount(): Promise<number> {
-  const result = await db.select({ count: sql<number>`count(*)` }).from(recipes);
+  const result = await db.select({ count: sql<number>`count(*)::int` }).from(recipes);
 
   return Number(result?.[0]?.count ?? 0);
 }
@@ -124,6 +123,48 @@ export async function deleteRecipeById(
   }
 
   return appliedOutcome(undefined);
+}
+
+/**
+ * Delete each recipe whose version still matches. One edited since is kept
+ * (stale); one already gone counts as deleted, so a replayed delete succeeds.
+ */
+export async function deleteRecipesByIds(
+  items: Array<{ id: string; version: number }>
+): Promise<{ deletedIds: string[]; staleIds: string[] }> {
+  if (items.length === 0) return { deletedIds: [], staleIds: [] };
+
+  const deleted = await db
+    .delete(recipes)
+    .where(
+      or(...items.map((item) => and(eq(recipes.id, item.id), eq(recipes.version, item.version))))
+    )
+    .returning({ id: recipes.id });
+  const deletedSet = new Set(deleted.map((row) => row.id));
+  const rest = items.map((item) => item.id).filter((id) => !deletedSet.has(id));
+  const surviving =
+    rest.length > 0
+      ? await db.select({ id: recipes.id }).from(recipes).where(inArray(recipes.id, rest))
+      : [];
+  const staleIds = surviving.map((row) => row.id);
+  const staleSet = new Set(staleIds);
+
+  return {
+    deletedIds: items.map((item) => item.id).filter((id) => !staleSet.has(id)),
+    staleIds,
+  };
+}
+
+/** The owner of each recipe that exists; Orphaned ones map to null. */
+export async function getRecipeOwnerIds(recipeIds: string[]): Promise<Map<string, string | null>> {
+  if (recipeIds.length === 0) return new Map();
+
+  const rows = await db
+    .select({ id: recipes.id, userId: recipes.userId })
+    .from(recipes)
+    .where(inArray(recipes.id, recipeIds));
+
+  return new Map(rows.map((row) => [row.id, row.userId]));
 }
 
 /**
@@ -175,15 +216,10 @@ export async function recipeExistsByUrlForPolicy(
 
     case "household":
       // Check if URL exists for any household member
-      if (householdUserIds && householdUserIds.length > 0) {
-        const userIds = householdUserIds.includes(userId)
-          ? householdUserIds
-          : [...householdUserIds, userId];
-
-        whereCondition = and(eq(recipes.url, url), inArray(recipes.userId, userIds));
-      } else {
-        whereCondition = and(eq(recipes.url, url), eq(recipes.userId, userId));
-      }
+      whereCondition = and(
+        eq(recipes.url, url),
+        inArray(recipes.userId, viewerAndHouseholdIds({ userId, householdUserIds }))
+      );
       break;
 
     case "owner":
@@ -275,7 +311,7 @@ export async function findExistingRecipe(
 
 export interface RecipeListContext {
   userId: string;
-  householdUserIds: string[] | null;
+  householdUserIds: readonly string[] | null;
   isServerAdmin: boolean;
 }
 
@@ -313,17 +349,7 @@ export async function buildOwnerPolicyCondition(
 
     case "household":
       // Own rows + household members' rows + orphaned rows (null owner)
-      if (ctx.householdUserIds && ctx.householdUserIds.length > 0) {
-        // Ensure user's own ID is included (should always be, but safety check)
-        const userIds = ctx.householdUserIds.includes(ctx.userId)
-          ? ctx.householdUserIds
-          : [...ctx.householdUserIds, ctx.userId];
-
-        return or(inArray(ownerColumn, userIds), sql`${ownerColumn} IS NULL`);
-      }
-
-      // No household = only own rows + orphaned rows
-      return ownOrOrphaned();
+      return or(inArray(ownerColumn, viewerAndHouseholdIds(ctx)), sql`${ownerColumn} IS NULL`);
 
     case "owner":
       // Only own rows + orphaned rows (null owner)
@@ -359,6 +385,18 @@ export async function listVisibleRecipeIds(ctx: RecipeListContext): Promise<stri
 
 export { PRIMARY_IMAGE_SQL } from "./recipe-primary-image";
 
+/** The text as a prefix-OR tsquery body, or null when nothing searchable is left: no word at all,
+ * as for "^", which the query parser drops and so would match no recipe. */
+export function searchTsqueryTerms(search: string): string | null {
+  if (!hasSearchText(search)) return null;
+
+  return (
+    searchTerms(search)
+      .map((term) => `${term}:*`)
+      .join(" | ") || null
+  );
+}
+
 /**
  * The weighted search document and its rank, for whichever fields the reader
  * has chosen.
@@ -380,16 +418,7 @@ export function recipeSearchSql(
 ): { match: ReturnType<typeof sql>; rank: ReturnType<typeof sql<number>> } | null {
   if (!search || searchFields.length === 0) return null;
 
-  // Sanitize terms to remove PostgreSQL tsquery special characters.
-  const sanitizeTsqueryTerm = (term: string): string => term.replace(/[&|!():<>*\\'"]/g, "").trim();
-
-  const searchTerms = search
-    .trim()
-    .split(/\s+/)
-    .map(sanitizeTsqueryTerm)
-    .filter((term) => term.length > 0)
-    .map((term) => `${term}:*`)
-    .join(" | ");
+  const searchTerms = searchTsqueryTerms(search);
 
   if (!searchTerms) return null;
 
@@ -469,7 +498,6 @@ const DASHBOARD_COLUMNS = {
   // Only the country: the dashboard flies its flag, and the rest of the
   // provenance group has nothing to show at that size.
   originCountry: true,
-  categories: true,
   createdAt: true,
   updatedAt: true,
   version: true,
@@ -499,6 +527,7 @@ type DashboardRow = {
   notes: string | null;
   url: string | null;
   image: string | null;
+  pantryCoverage?: number | null;
   servings: number | null;
   prepMinutes: number | null;
   cookMinutes: number | null;
@@ -544,6 +573,7 @@ function toDashboardRecipe(r: DashboardRow) {
     averageRating:
       ratingCount > 0 ? ratingValues.reduce((sum, value) => sum + value, 0) / ratingCount : null,
     ratingCount,
+    ...(typeof r.pantryCoverage === "number" ? { pantryCoverage: r.pantryCoverage } : {}),
   };
 }
 
@@ -566,7 +596,7 @@ export async function listRecipes(
    * Library applies, which is what makes a cookbook's count and its list
    * agree by construction (ADR-0027).
    */
-  options?: { cookbookId?: string; favoritesOnly?: boolean }
+  options?: { cookbookId?: string; favoritesOnly?: boolean; pantryOnly?: boolean }
 ): Promise<{ recipes: RecipeDashboardDTO[]; total: number }> {
   const whereConditions: any[] = [];
 
@@ -586,6 +616,15 @@ export async function listRecipes(
         WHERE favorite.recipe_id = "recipes"."id" AND favorite.user_id = ${ctx.userId}
       )`
     );
+  }
+
+  // Members with something at home, most complete first, as the Library orders them.
+  const pantryCoverage = options?.pantryOnly
+    ? pantryCoverageSql(viewerAndHouseholdIds(ctx))
+    : undefined;
+
+  if (pantryCoverage) {
+    whereConditions.push(sql`${pantryCoverage} > 0`);
   }
 
   if (options?.cookbookId) {
@@ -648,9 +687,7 @@ export async function listRecipes(
   }
 
   if (categories?.length) {
-    const categoryArray = `{${categories.join(",")}}`;
-
-    whereConditions.push(sql`${recipes.categories} && ${categoryArray}::recipe_category[]`);
+    whereConditions.push(recipeInAnyCategorySql(categories));
   }
 
   if (maxCookingTime !== undefined) {
@@ -672,27 +709,29 @@ export async function listRecipes(
   const baseOrderBy = sortMap[sortMode as keyof typeof sortMap] ?? desc(recipes.createdAt);
 
   // When searching, order by relevance rank first (descending), then by the selected sort
-  const orderBy = searchRank
-    ? baseOrderBy
-      ? [desc(searchRank), baseOrderBy]
-      : desc(searchRank)
-    : baseOrderBy;
+  const orderBy = [
+    ...(pantryCoverage ? [desc(pantryCoverage)] : []),
+    ...(searchRank ? [desc(searchRank)] : []),
+    ...(baseOrderBy ? [baseOrderBy] : []),
+  ];
 
   const [rows, totalCount] = await Promise.all([
     db.query.recipes.findMany({
       columns: DASHBOARD_COLUMNS,
       extras: {
-        // The resolved primary, not the deprecated scalar.
+        // The resolved primary: the first gallery image.
         image: PRIMARY_IMAGE_SQL.as("image"),
+        categories: RECIPE_CATEGORY_NAMES_SQL.as("categories"),
+        pantryCoverage: (pantryCoverage ?? sql<null>`NULL::real`).as("pantry_coverage"),
       },
       with: DASHBOARD_WITH,
       where: whereClause,
-      orderBy,
+      orderBy: orderBy.length > 0 ? orderBy : undefined,
       limit,
       offset,
     }),
     db
-      .select({ count: sql<number>`count(*)` })
+      .select({ count: sql<number>`count(*)::int` })
       .from(recipes)
       .where(whereClause),
   ]);
@@ -738,7 +777,10 @@ export async function listDashboardRecipesByIds(ids: string[]): Promise<RecipeDa
   const rows = await db.query.recipes.findMany({
     where: inArray(recipes.id, ids),
     columns: DASHBOARD_COLUMNS,
-    extras: { image: PRIMARY_IMAGE_SQL.as("image") },
+    extras: {
+      image: PRIMARY_IMAGE_SQL.as("image"),
+      categories: RECIPE_CATEGORY_NAMES_SQL.as("categories"),
+    },
     with: DASHBOARD_WITH,
   });
 
@@ -760,8 +802,9 @@ export async function dashboardRecipe(id: string): Promise<RecipeDashboardDTO | 
     where: eq(recipes.id, id),
     columns: DASHBOARD_COLUMNS,
     extras: {
-      // The resolved primary, not the deprecated scalar.
+      // The resolved primary: the first gallery image.
       image: PRIMARY_IMAGE_SQL.as("image"),
+      categories: RECIPE_CATEGORY_NAMES_SQL.as("categories"),
     },
     with: {
       recipeTags: {
@@ -861,9 +904,6 @@ export async function createRecipeWithRefs(
     description: payload.description ? stripHtmlTags(payload.description) : null,
     notes: payload.notes ?? null,
     url: payload.url ?? null,
-    // The deprecated scalar is never written: a payload image lands in the
-    // gallery below.
-    image: null,
     dishColor: payload.dishColor ?? null,
     servings: payload.servings ?? 1,
     systemUsed: payload.systemUsed,
@@ -874,6 +914,7 @@ export async function createRecipeWithRefs(
     fat: payload.fat ?? null,
     carbs: payload.carbs ?? null,
     protein: payload.protein ?? null,
+    nutritionExtras: payload.nutritionExtras ?? null,
     originCountry: normalizeOriginCountry(payload.originCountry),
     // The written name is the code's companion: without a code there is no
     // country to name, so a name supplied alone is dropped with it.
@@ -883,17 +924,28 @@ export async function createRecipeWithRefs(
         : null,
     originRegion: payload.originRegion ? stripHtmlTags(payload.originRegion) : null,
     provenanceNote: payload.provenanceNote ? stripHtmlTags(payload.provenanceNote) : null,
-    categories: payload.categories ?? [],
   };
 
   const result = await db.transaction(async (tx): Promise<CreateRecipeResult> => {
     const [inserted] = await tx
       .insert(recipes)
       .values(toInsert)
-      .onConflictDoNothing({ target: [recipes.url, recipes.userId] })
+      .onConflictDoNothing()
       .returning({ id: recipes.id });
 
     if (!inserted) {
+      // A replayed create: its id is already stored, answered as the same owner's recipe.
+      const sameId = await tx.query.recipes.findFirst({
+        where: eq(recipes.id, recipeId),
+        columns: { userId: true },
+      });
+
+      if (sameId) {
+        if (sameId.userId !== (userId ?? null)) throw new Error("Recipe id is already taken");
+
+        return { status: "existing", recipeId };
+      }
+
       const existing = await tx.query.recipes.findFirst({
         where: and(eq(recipes.url, toInsert.url!), eq(recipes.userId, userId ?? "")),
         columns: { id: true },
@@ -920,6 +972,10 @@ export async function createRecipeWithRefs(
       await replaceRecipeCuisinesTx(tx, rid, payload.cuisines);
     }
 
+    if (payload.categories.length) {
+      await attachCategoriesToRecipeByInputTx(tx, rid, payload.categories);
+    }
+
     if (payload.recipeIngredients.length) {
       await attachIngredientsToRecipeByInputTx(
         tx,
@@ -942,22 +998,8 @@ export async function createRecipeWithRefs(
       );
     }
 
-    // Insert gallery images. The gallery is the source of truth for a
-    // recipe's pictures; a legacy scalar in the payload (foreign archive
-    // imports, the public API) is translated into it rather than written to
-    // the deprecated column — appended after the gallery so it never
-    // displaces the primary the payload actually led with.
-    const galleryImages = [...(payload.images ?? [])];
-    const legacyScalar = (payload.image ?? "").trim();
-
-    if (legacyScalar !== "" && !galleryImages.some((img) => img.image === legacyScalar)) {
-      const maxOrder = galleryImages.reduce(
-        (max, img) => Math.max(max, Number(img.order ?? 0)),
-        -1
-      );
-
-      galleryImages.push({ image: legacyScalar, order: maxOrder + 1 });
-    }
+    // Insert gallery images, which hold a recipe's pictures.
+    const galleryImages = payload.images ?? [];
 
     if (galleryImages.length > 0) {
       await tx.insert(recipeImages).values(
@@ -1024,17 +1066,21 @@ export async function updateRecipeCategories(
     whereConditions.push(eq(recipes.version, version));
   }
 
-  const updated = await db
-    .update(recipes)
-    .set({ categories, updatedAt: new Date(), version: sql`${recipes.version} + 1` })
-    .where(and(...whereConditions))
-    .returning({ id: recipes.id });
+  return await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(recipes)
+      .set({ updatedAt: new Date(), version: sql`${recipes.version} + 1` })
+      .where(and(...whereConditions))
+      .returning({ id: recipes.id });
 
-  if (updated.length === 0 && version) {
-    return staleOutcome();
-  }
+    if (updated.length === 0) {
+      return version ? staleOutcome() : appliedOutcome(undefined);
+    }
 
-  return appliedOutcome(undefined);
+    await attachCategoriesToRecipeByInputTx(tx, recipeId, categories);
+
+    return appliedOutcome(undefined);
+  });
 }
 
 /**
@@ -1066,10 +1112,9 @@ export async function getAllRecipesForEnrichment(): Promise<
  * names the number before it starts. A per-request read, never stored.
  *
  * Mirrors the coordinator's eligibility exactly: a recipe with no ingredient
- * rows is insufficient input for the kind, and "missing" means no image at
- * all — no gallery row, and a null or blank legacy scalar. Do not loosen
- * either side to make the count easier; the default sweep must stay
- * incapable of touching a stored image.
+ * rows is insufficient input for the kind, and "missing" means no gallery
+ * row. Do not loosen either side to make the count easier; the default sweep
+ * must stay incapable of touching a stored image.
  */
 export async function getImageGenerationSweepCounts(): Promise<{
   /** Recipes the overwrite sweep would draw for: everything with ingredients. */
@@ -1082,7 +1127,7 @@ export async function getImageGenerationSweepCounts(): Promise<{
   )`;
   const hasNoImage = sql`NOT EXISTS (
     SELECT 1 FROM ${recipeImages} WHERE ${recipeImages.recipeId} = ${recipes.id}
-  ) AND (${recipes.image} IS NULL OR btrim(${recipes.image}) = '')`;
+  )`;
 
   const [row] = await db
     .select({
@@ -1097,6 +1142,19 @@ export async function getImageGenerationSweepCounts(): Promise<{
   };
 }
 
+/** A stored line's foods, each with its spelling, and how they go together where it names several. */
+function lineFoodsOf(line: {
+  joined: LineJoin | null;
+  foods?: Array<{ alias: { ingredientId: string; text: string } }>;
+}): Pick<RecipeIngredientsDto, "joined" | "foods"> {
+  const foods = (line.foods ?? []).map(({ alias }) => ({
+    ingredientId: alias.ingredientId,
+    name: alias.text,
+  }));
+
+  return { joined: joinOf(foods, line.joined), foods };
+}
+
 export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
   const full = await db.query.recipes.findFirst({
     where: eq(recipes.id, id),
@@ -1107,7 +1165,6 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
       description: true,
       notes: true,
       url: true,
-      image: true,
       dishColor: true,
       servings: true,
       prepMinutes: true,
@@ -1119,15 +1176,16 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
       fat: true,
       carbs: true,
       protein: true,
+      nutritionExtras: true,
       originCountry: true,
       originCountryName: true,
       originRegion: true,
       provenanceNote: true,
-      categories: true,
       createdAt: true,
       updatedAt: true,
       version: true,
     },
+    extras: { categories: RECIPE_CATEGORY_NAMES_SQL.as("categories") },
     with: {
       recipeTags: {
         columns: {},
@@ -1143,13 +1201,20 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
         columns: {
           id: true,
           name: true,
+          joined: true,
           amount: true,
           unit: true,
           systemUsed: true,
           order: true,
           version: true,
         },
-        with: { alias: { columns: { ingredientId: true } } },
+        with: {
+          foods: {
+            columns: {},
+            with: { alias: { columns: { ingredientId: true, text: true } } },
+            orderBy: (foods, { asc }) => [asc(foods.position)],
+          },
+        },
         orderBy: (ingredients, { asc }) => [asc(ingredients.order)],
       },
       steps: {
@@ -1215,7 +1280,6 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
     description: full.description ?? null,
     notes: full.notes ?? null,
     url: full.url ?? null,
-    image: full.image ?? null,
     dishColor: full.dishColor ?? null,
     servings: full.servings ?? 1,
     prepMinutes: full.prepMinutes ?? null,
@@ -1227,6 +1291,7 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
     fat: full.fat ?? null,
     carbs: full.carbs ?? null,
     protein: full.protein ?? null,
+    nutritionExtras: full.nutritionExtras ?? null,
     originCountry: full.originCountry ?? null,
     originCountryName: full.originCountryName ?? null,
     originRegion: full.originRegion ?? null,
@@ -1272,7 +1337,9 @@ export async function getRecipeFull(id: string): Promise<FullRecipeDTO | null> {
       })),
     recipeIngredients: (full.ingredients ?? []).map((ri: any) => ({
       id: ri.id,
-      ingredientId: ri.alias?.ingredientId ?? null,
+      // The line's first food is the one the recipe shows.
+      ingredientId: ri.foods?.[0]?.alias?.ingredientId ?? null,
+      ...lineFoodsOf(ri),
       amount: ri.amount ? Number(ri.amount) : null,
       unit: ri.unit ?? null,
       systemUsed: ri.systemUsed,
@@ -1399,22 +1466,26 @@ async function syncRecipeIngredientsTx(
   const existingById = new Map(existing.map((row: { id: string }) => [row.id, row]));
   const units = await getUnitsForNormalization();
   const retainedIds = new Set<string>();
+  const kept: LineFoods[] = [];
+  const added: NewRecipeLine[] = [];
 
   for (const [index, ingredient] of inputs.entries()) {
-    const line = resolvedRecipeLineValues(ingredient.ingredientName, resolutions);
+    const line = resolvedRecipeLineValues(ingredient, resolutions);
 
     if (!line) continue;
 
     const values = {
-      ...line,
-      amount: ingredient.amount ?? null,
+      name: line.name,
+      joined: line.joined,
+      amount: ingredient.amount != null ? Number(ingredient.amount) : null,
       unit: ingredient.unit ? normalizeUnit(ingredient.unit, units) : null,
-      order: ingredient.order ?? index,
+      order: Number(ingredient.order ?? index),
       systemUsed,
     };
 
     if (ingredient.id && existingById.has(ingredient.id)) {
       retainedIds.add(ingredient.id);
+      kept.push({ id: ingredient.id, aliasIds: line.aliasIds });
       await tx
         .update(recipeIngredients)
         .set({ ...values, version: sql`${recipeIngredients.version} + 1` })
@@ -1422,11 +1493,10 @@ async function syncRecipeIngredientsTx(
       continue;
     }
 
-    await tx.insert(recipeIngredients).values({
-      recipeId,
-      ...values,
-    });
+    added.push({ row: { recipeId, ...values }, aliasIds: line.aliasIds });
   }
+  await writeRecipeLineFoodsTx(tx, kept);
+  await insertRecipeLinesTx(tx, added);
 
   const idsToDelete = existing
     .map((row: { id: string }) => row.id)
@@ -1624,7 +1694,7 @@ export async function updateRecipeWithRefs(
   userId: string,
   input: WithIngredientResolutions<FullRecipeUpdateDTO>,
   version?: number
-): Promise<MutationOutcome<void>> {
+): Promise<MutationOutcome<number | null>> {
   const resolutions = input.ingredientResolutions;
   const parsed = FullRecipeUpdateSchema.safeParse(input);
 
@@ -1643,12 +1713,6 @@ export async function updateRecipeWithRefs(
       updateData.description = payload.description ? stripHtmlTags(payload.description) : null;
     if (payload.notes !== undefined) updateData.notes = payload.notes;
     if (payload.url !== undefined) updateData.url = payload.url;
-    // The deprecated scalar is never written with a value again: any update
-    // that touches media clears it, so a stale fallback cannot linger behind
-    // the gallery. An update that says nothing about media leaves legacy
-    // rows alone — stripping their only image is the migration's job, not a
-    // rename's.
-    if (payload.image !== undefined || payload.images !== undefined) updateData.image = null;
     if (payload.dishColor !== undefined) updateData.dishColor = payload.dishColor;
     if (payload.servings !== undefined) updateData.servings = payload.servings;
     if (payload.prepMinutes !== undefined) updateData.prepMinutes = payload.prepMinutes;
@@ -1656,11 +1720,10 @@ export async function updateRecipeWithRefs(
     if (payload.totalMinutes !== undefined) updateData.totalMinutes = payload.totalMinutes;
     if (payload.systemUsed !== undefined) updateData.systemUsed = payload.systemUsed;
     if (payload.calories !== undefined) updateData.calories = payload.calories;
-    if (payload.categories !== undefined && payload.categories?.length > 0)
-      updateData.categories = payload.categories;
     if (payload.fat !== undefined) updateData.fat = payload.fat;
     if (payload.carbs !== undefined) updateData.carbs = payload.carbs;
     if (payload.protein !== undefined) updateData.protein = payload.protein;
+    if (payload.nutritionExtras !== undefined) updateData.nutritionExtras = payload.nutritionExtras;
     if (payload.originCountry !== undefined)
       updateData.originCountry = normalizeOriginCountry(payload.originCountry);
     if (payload.originCountryName !== undefined || payload.originCountry !== undefined)
@@ -1689,7 +1752,7 @@ export async function updateRecipeWithRefs(
       .update(recipes)
       .set({ ...updateData, version: sql`${recipes.version} + 1` })
       .where(and(...whereConditions))
-      .returning({ id: recipes.id });
+      .returning({ id: recipes.id, version: recipes.version });
 
     if (!updatedRecipeRow && version) {
       return staleOutcome();
@@ -1699,6 +1762,11 @@ export async function updateRecipeWithRefs(
     // which is deliberately distinct from an enrichment run writing nothing.
     if (payload.cuisines !== undefined) {
       await replaceRecipeCuisinesTx(tx, recipeId, payload.cuisines);
+    }
+
+    // An empty list leaves the Categories alone, as it always has.
+    if (payload.categories?.length) {
+      await attachCategoriesToRecipeByInputTx(tx, recipeId, payload.categories);
     }
 
     // Replace tags if provided
@@ -1777,31 +1845,13 @@ export async function updateRecipeWithRefs(
       await syncRecipeImagesTx(tx, recipeId, payload.images);
     }
 
-    // The legacy alias: a payload scalar lands in the gallery whenever the
-    // gallery ends up empty — a scalar-only PATCH, or an overwrite-import of
-    // a gallery-less archive whose hero travels beside `images: []`. With a
-    // gallery present it is dropped: no reader has consulted the scalar past
-    // a gallery row since the thumbnails went gallery-first.
-    const updateScalar = typeof payload.image === "string" ? payload.image.trim() : "";
-
-    if (updateScalar !== "") {
-      const existingGallery = await tx
-        .select({ id: recipeImages.id })
-        .from(recipeImages)
-        .where(eq(recipeImages.recipeId, recipeId))
-        .limit(1);
-
-      if (existingGallery.length === 0) {
-        await tx.insert(recipeImages).values({ recipeId, image: updateScalar, order: "0" });
-      }
-    }
-
     // Replace videos if provided
     if (payload.videos !== undefined) {
       await syncRecipeVideosTx(tx, recipeId, payload.videos);
     }
 
-    return appliedOutcome(undefined);
+    // The version this write stored, so a client can send its next edit on top of it.
+    return appliedOutcome(updatedRecipeRow?.version ?? null);
   });
 }
 
@@ -1827,7 +1877,7 @@ export async function getRandomRecipeCandidates(
   }
 
   if (category) {
-    whereConditions.push(sql`${category} = ANY(${recipes.categories})`);
+    whereConditions.push(recipeInAnyCategorySql([category]));
   }
 
   const whereClause = whereConditions.length ? and(...whereConditions) : undefined;
@@ -1839,7 +1889,7 @@ export async function getRandomRecipeCandidates(
       id: recipes.id,
       name: recipes.name,
       image: PRIMARY_IMAGE_SQL,
-      categories: recipes.categories,
+      categories: RECIPE_CATEGORY_NAMES_SQL,
     })
     .from(recipes)
     .where(whereClause);
@@ -2078,7 +2128,7 @@ export async function replaceRecipeImages(
  */
 export async function countRecipeImages(recipeId: string): Promise<number> {
   const [result] = await db
-    .select({ count: sql<number>`count(*)` })
+    .select({ count: sql<number>`count(*)::int` })
     .from(recipeImages)
     .where(eq(recipeImages.recipeId, recipeId));
 
@@ -2099,7 +2149,7 @@ export interface RecipeVideoInput {
  */
 export async function countRecipeVideos(recipeId: string): Promise<number> {
   const [result] = await db
-    .select({ count: sql<number>`count(*)` })
+    .select({ count: sql<number>`count(*)::int` })
     .from(recipeVideos)
     .where(eq(recipeVideos.recipeId, recipeId));
 
@@ -2295,106 +2345,29 @@ export async function replaceRecipeVideos(
 }
 
 /**
- * List all media references stored in the database (recipe cover images,
- * gallery images, and videos). Used by startup media cleanup to detect
+ * List all media references stored in the database (gallery images and
+ * videos), with every recipe id. Used by startup media cleanup to detect
  * orphaned files on disk.
  */
 export async function listAllRecipeMediaReferences(): Promise<{
-  recipes: { id: string; image: string | null }[];
+  recipeIds: string[];
   galleryImageUrls: string[];
   videoUrls: string[];
 }> {
   const [allRecipes, galleryImages, videos] = await Promise.all([
-    db.select({ id: recipes.id, image: recipes.image }).from(recipes),
+    db.select({ id: recipes.id }).from(recipes),
     db.select({ image: recipeImages.image }).from(recipeImages),
     db.select({ video: recipeVideos.video }).from(recipeVideos),
   ]);
 
   return {
-    recipes: allRecipes,
+    recipeIds: allRecipes.map((row) => row.id),
     galleryImageUrls: galleryImages.map((row) => row.image),
     videoUrls: videos.map((row) => row.video),
   };
 }
 
-/**
- * Legacy image migration helpers. Used only by the startup gallery image
- * migration (`@norish/api/startup/migrate-gallery-images`).
- */
-export async function listRecipeIdsAndImages(): Promise<{ id: string; image: string | null }[]> {
-  return await db.select({ id: recipes.id, image: recipes.image }).from(recipes);
-}
-
-export async function listRecipesWithLegacyImageUrls(
-  urlPrefix: string
-): Promise<{ id: string; image: string | null }[]> {
-  return await db
-    .select({ id: recipes.id, image: recipes.image })
-    .from(recipes)
-    .where(like(recipes.image, `${urlPrefix}%`));
-}
-
-export async function updateRecipeImageUrl(recipeId: string, imageUrl: string): Promise<void> {
-  await db.update(recipes).set({ image: imageUrl }).where(eq(recipes.id, recipeId));
-}
-
-export async function listGalleryImagesWithLegacyUrls(): Promise<
-  { id: string; recipeId: string; image: string }[]
-> {
-  return await db
-    .select({ id: recipeImages.id, recipeId: recipeImages.recipeId, image: recipeImages.image })
-    .from(recipeImages)
-    .where(
-      or(like(recipeImages.image, "/recipes/images/%"), like(recipeImages.image, "%/gallery/%"))
-    );
-}
-
-export async function updateGalleryImageUrl(imageId: string, imageUrl: string): Promise<void> {
-  await db.update(recipeImages).set({ image: imageUrl }).where(eq(recipeImages.id, imageId));
-}
-
-/**
- * Dish Colour helpers (ADR-0023). The listing feeds the startup backfill:
- * rows stored before the colour existed, with whatever media could supply
- * one. Rows whose extraction fails stay null and are simply offered again
- * next startup — null is the defined "no colour" outcome, not an error state.
- */
-export async function listRecipesMissingDishColor(): Promise<
-  { id: string; image: string | null; galleryImages: { image: string; order: number | null }[] }[]
-> {
-  const [missing, galleryImages] = await Promise.all([
-    db
-      .select({ id: recipes.id, image: recipes.image })
-      .from(recipes)
-      .where(isNull(recipes.dishColor)),
-    db
-      .select({
-        recipeId: recipeImages.recipeId,
-        image: recipeImages.image,
-        order: recipeImages.order,
-      })
-      .from(recipeImages),
-  ]);
-
-  const galleryByRecipe = new Map<string, { image: string; order: number | null }[]>();
-
-  for (const galleryImage of galleryImages) {
-    const list = galleryByRecipe.get(galleryImage.recipeId) ?? [];
-
-    // `order` is a numeric column, so the driver hands it back as a string.
-    list.push({
-      image: galleryImage.image,
-      order: galleryImage.order === null ? null : Number(galleryImage.order),
-    });
-    galleryByRecipe.set(galleryImage.recipeId, list);
-  }
-
-  return missing.map((recipe) => ({
-    ...recipe,
-    galleryImages: galleryByRecipe.get(recipe.id) ?? [],
-  }));
-}
-
+/** The Dish Colour (ADR-0023) a recipe leads with; null for none. */
 export async function updateRecipeDishColor(
   recipeId: string,
   dishColor: string | null
@@ -2407,11 +2380,10 @@ export async function updateRecipeDishColor(
  * direct gallery mutation. Null when the recipe does not exist.
  */
 export async function getRecipeMediaForDishColor(recipeId: string): Promise<{
-  image: string | null;
   galleryImages: { image: string; order: number | null }[];
 } | null> {
   const [recipe] = await db
-    .select({ image: recipes.image })
+    .select({ id: recipes.id })
     .from(recipes)
     .where(eq(recipes.id, recipeId))
     .limit(1);
@@ -2421,7 +2393,6 @@ export async function getRecipeMediaForDishColor(recipeId: string): Promise<{
   const galleryImages = await getRecipeImages(recipeId);
 
   return {
-    image: recipe.image,
     galleryImages: galleryImages.map((galleryImage) => ({
       image: galleryImage.image,
       order: galleryImage.order,

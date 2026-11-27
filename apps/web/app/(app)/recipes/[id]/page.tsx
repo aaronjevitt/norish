@@ -1,76 +1,12 @@
-"use client";
+import { RecipeScreen } from "@/features/recipes/recipe-screen";
+import { readRecipeFilters } from "@/lib/recipe-filters-server";
 
-import { use, useEffect } from "react";
-import { IngredientIconsProvider } from "@/components/ingredients/ingredient-icon";
-import RecipePageTint from "@/components/recipes/recipe-page-tint";
-import { NotFoundView } from "@/components/shared/not-found-view";
-import RecipeSkeleton from "@/components/skeleton/recipe-skeleton";
-import { useTranslations } from "next-intl";
+import { DEFAULT_LIBRARY_TYPE_FILTER } from "@norish/shared/contracts";
 
-import { useAutoConversion } from "./components/use-system-conversion";
-import { WakeLockProvider } from "./components/wake-lock-context";
-import { RecipeContextProvider, useRecipeContext } from "./context";
-import RecipePageDesktop from "./recipe-page-desktop";
-import RecipePageMobile from "./recipe-page-mobile";
-
-type Props = {
-  params: Promise<{ id: string }>;
-};
-
-function RecipePageContent() {
-  const { recipe, isNotFound, isLoading } = useRecipeContext();
-  const t = useTranslations("recipes.detail");
-
-  useAutoConversion();
-
-  // Scroll to top when recipe page mounts
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, []);
-
-  // Still loading — show skeleton while data fetches
-  if (isLoading) {
-    return <RecipeSkeleton />;
-  }
-
-  // Recipe not found or no access - show 404
-  if (!recipe && isNotFound) {
-    return <NotFoundView message={t("notFoundMessage")} title={t("notFound")} />;
-  }
-
-  if (!recipe) {
-    return <RecipeSkeleton />;
-  }
+export default async function RecipePage({ params }: PageProps<"/recipes/[id]">) {
+  const [{ id }, filters] = await Promise.all([params, readRecipeFilters()]);
 
   return (
-    // Every surface of the page names the recipe's foods: its lines, cooking mode, the steps' chips.
-    <IngredientIconsProvider ids={recipe.recipeIngredients.map((line) => line.ingredientId)}>
-      <RecipePageTint dishColor={recipe.dishColor}>
-        {/* Desktop layout - smooth fade in */}
-        <div key={`${recipe?.id}-desktop`} className="fade-in hidden md:block">
-          <RecipePageDesktop />
-        </div>
-
-        {/* Mobile layout - full width, smooth fade in */}
-        <div
-          key={`${recipe?.id}-mobile`}
-          className="fade-in -mx-4 -mt-10 flex w-[calc(100%+2rem)] flex-col md:hidden"
-        >
-          <RecipePageMobile />
-        </div>
-      </RecipePageTint>
-    </IngredientIconsProvider>
-  );
-}
-
-export default function RecipeDetailPage({ params }: Props) {
-  const { id } = use(params);
-
-  return (
-    <RecipeContextProvider recipeId={id}>
-      <WakeLockProvider>
-        <RecipePageContent />
-      </WakeLockProvider>
-    </RecipeContextProvider>
+    <RecipeScreen libraryType={filters?.libraryType ?? DEFAULT_LIBRARY_TYPE_FILTER} recipeId={id} />
   );
 }

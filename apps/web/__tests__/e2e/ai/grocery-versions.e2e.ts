@@ -1,14 +1,13 @@
 /**
- * A write on a grocery is guarded by the version the screen holds (ADR-0004),
- * so every screen must learn a row's new version whenever the server moves
- * it — including the siblings a create shifts down to make room at the top.
- * Before this was so, a grocery ticked after another had been added to its
- * Store was refused as stale and read as un-done again after the refetch.
+ * A write on a grocery is guarded by the version the screen holds (ADR-0004).
+ * A create shifts its Store's open lines down without bumping their versions,
+ * so a line ticked after another was added is not refused as stale and un-done.
  */
 import type { Page } from "@playwright/test";
-import { Client } from "pg";
 
-import { databaseUrl } from "./database";
+import { findNewestGroceryNamed } from "@norish/db/repositories/groceries";
+
+import { closePanel, rowFor } from "../harness/groceries";
 import { expect, test } from "./fixture";
 import { createPlainStore } from "./grocery-aisles-support";
 
@@ -16,26 +15,11 @@ const STORE = "Versies";
 
 let page: Page;
 
-/** Whether a grocery is done, and its version, as the database has it. */
-async function readGrocery(name: string): Promise<{ isDone: boolean; version: number } | null> {
-  const database = new Client({ connectionString: databaseUrl() });
-
-  await database.connect();
-  try {
-    const rows = await database.query<{ is_done: boolean; version: number }>(
-      "select is_done, version from groceries where name = $1 order by created_at desc limit 1",
-      [name]
-    );
-    const row = rows.rows[0];
-
-    return row ? { isDone: row.is_done, version: row.version } : null;
-  } finally {
-    await database.end();
-  }
-}
+// The second test ticks the line the first one added, on the same page.
+test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async ({ browser, aiStack }) => {
-  await createPlainStore(STORE);
+  await createPlainStore(aiStack, STORE);
   const context = await browser.newContext({
     baseURL: aiStack.baseURL,
     storageState: { cookies: aiStack.ownerCookies, origins: [] },
@@ -54,18 +38,13 @@ async function addGrocery(name: string): Promise<void> {
   await page.getByRole("button", { name: /Auto-detect from history/ }).click();
   await page.getByRole("option", { name: STORE }).click();
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(page.locator(`[data-grocery-name="${name}"]`).first()).toBeVisible();
-  await page.getByRole("button", { name: "Close panel" }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
-}
-
-function rowFor(name: string) {
-  return page.locator(`[data-grocery-name="${name}"]`).first();
+  await expect(rowFor(page, name)).toBeVisible();
+  await closePanel(page);
 }
 
 /** The visible checkbox of a row, clicked the way a shopper clicks it. */
 function checkboxOf(name: string) {
-  return rowFor(name).locator('[data-slot="checkbox"]').first();
+  return rowFor(page, name).locator('[data-slot="checkbox"]').first();
 }
 
 /**
@@ -91,33 +70,37 @@ test("a grocery ticked after another was added to its Store stays done", async (
   await page.goto("/groceries");
   await addGrocery("versie-appel");
   // A second line in the same Store, added without a reload in between: the
-  // first was shifted down to make room, and its version moved with it.
+  // first is shifted down to make room, its version left where the screen holds it.
   await addGrocery("versie-peer");
-  await expect.poll(() => readGrocery("versie-appel").then((row) => row?.version)).toBe(2);
+  await expect
+    .poll(() =>
+      findNewestGroceryNamed("versie-appel").then((row) => [row?.sortOrder, row?.version])
+    )
+    .toEqual([1, 1]);
 
   await checkboxOf("versie-appel").click();
 
   await expect
-    .poll(() => readGrocery("versie-appel").then((row) => row?.isDone), {
+    .poll(() => findNewestGroceryNamed("versie-appel").then((row) => row?.isDone), {
       timeout: 10_000,
     })
     .toBe(true);
   // Long enough for a stale-driven refetch, were there one, to have un-done it.
   await page.waitForTimeout(3000);
   await openDoneRow();
-  await expect(rowFor("versie-appel").getByRole("checkbox")).toBeChecked();
-  expect((await readGrocery("versie-appel"))?.isDone).toBe(true);
+  await expect(rowFor(page, "versie-appel").getByRole("checkbox")).toBeChecked();
+  expect((await findNewestGroceryNamed("versie-appel"))?.isDone).toBe(true);
 });
 
 test("and so does the one added last, with nothing moved since", async () => {
   await checkboxOf("versie-peer").click();
 
   await expect
-    .poll(() => readGrocery("versie-peer").then((row) => row?.isDone), {
+    .poll(() => findNewestGroceryNamed("versie-peer").then((row) => row?.isDone), {
       timeout: 10_000,
     })
     .toBe(true);
   await page.waitForTimeout(3000);
   await openDoneRow();
-  await expect(rowFor("versie-peer").getByRole("checkbox")).toBeChecked();
+  await expect(rowFor(page, "versie-peer").getByRole("checkbox")).toBeChecked();
 });

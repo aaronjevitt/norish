@@ -1,13 +1,22 @@
-import type { SessionRoleUser } from "@/lib/auth/server-admin";
-import { hasServerAdminRole } from "@/lib/auth/server-admin";
 import { ARCHIVE_PROBE_PARAM, ARCHIVE_PROBE_VALUE } from "@/lib/export/archive-download-protocol";
+import { serverPackage } from "@/lib/server-package";
 
-import { auth } from "@norish/auth/auth";
 import { SERVER_CONFIG } from "@norish/config/env-config-server";
-import { buildNorishArchiveForViewer } from "@norish/shared-server/archive/norish-export";
-import { NORISH_ARCHIVE_EXTENSION } from "@norish/shared-server/archive/norish-format";
-import { getCachedHouseholdForUser } from "@norish/shared-server/cache/household";
-import { serverLogger as log } from "@norish/shared-server/logger";
+
+const { auth } = await serverPackage<typeof import("@norish/auth/auth")>("@norish/auth/auth");
+const { isUserServerAdmin } = await serverPackage<typeof import("@norish/db")>("@norish/db");
+const { buildNorishArchiveForViewer } = await serverPackage<
+  typeof import("@norish/shared-server/archive/norish-export")
+>("@norish/shared-server/archive/norish-export");
+const { NORISH_ARCHIVE_EXTENSION } = await serverPackage<
+  typeof import("@norish/shared-server/archive/norish-format")
+>("@norish/shared-server/archive/norish-format");
+const { getCachedHouseholdForUser } = await serverPackage<
+  typeof import("@norish/shared-server/cache/household")
+>("@norish/shared-server/cache/household");
+const { serverLogger: log } = await serverPackage<typeof import("@norish/shared-server/logger")>(
+  "@norish/shared-server/logger"
+);
 
 export const runtime = "nodejs";
 
@@ -66,12 +75,10 @@ export async function GET(req: Request) {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const sessionUser = session.user as SessionRoleUser & {
-    id: string;
-    name?: string | null;
-  };
-
-  const isServerAdmin = hasServerAdminRole(sessionUser);
+  const sessionUser = session.user;
+  // Read from the database, not the session: a demoted admin's session still
+  // carries the role it was signed in with.
+  const isServerAdmin = await isUserServerAdmin(sessionUser.id);
   const params = new URL(req.url).searchParams;
   const instanceScope = params.get("scope") === INSTANCE_SCOPE;
 

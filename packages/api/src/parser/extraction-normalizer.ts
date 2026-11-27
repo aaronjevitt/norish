@@ -8,11 +8,12 @@
 import { decode } from "html-entities";
 
 import type { RecipeExtractionOutput } from "@norish/api/parser/extraction.schema";
-import type { FullRecipeInsertDTO, RecipeCategory } from "@norish/shared/contracts/dto/recipe";
+import type { FullRecipeInsertDTO } from "@norish/shared/contracts/dto/recipe";
 import { normalizeRecipeFromJson } from "@norish/api/parser/normalize";
-import { matchCategory } from "@norish/shared-server/ai/enrichment/category-matcher";
+import { headingOrName } from "@norish/api/parser/parsers/ingredients";
 import { getUnits } from "@norish/shared-server/config/server-config-loader";
 import { aiLogger } from "@norish/shared-server/logger";
+import { sortSourceCategories } from "@norish/shared/lib/category-matcher";
 import { parseIngredientWithDefaults } from "@norish/shared/lib/helpers";
 import { normalizeEnrichmentTagNames } from "@norish/shared/lib/recipe-enrichment";
 
@@ -36,9 +37,19 @@ export interface NormalizeExtractionOptions {
   imageCandidates?: string[];
 
   /**
+   * VideoObjects to save, never the model's raw output: the caller checked them against the page.
+   */
+  videos?: unknown[];
+
+  /**
    * Recipe ID (for image storage paths).
    */
   recipeId: string;
+
+  /**
+   * The importing household's Categories, the only ones a category may become.
+   */
+  householdCategories: readonly string[];
 }
 
 /**
@@ -57,7 +68,8 @@ export interface ValidationResult {
 }
 
 /**
- * Validate that AI extraction output has all required fields.
+ * Validate that AI extraction output has a name and ingredients in both
+ * systems. Steps are optional: some recipes have none (#646).
  */
 export function validateExtractionOutput(output: RecipeExtractionOutput | null): ValidationResult {
   if (!output || Object.keys(output).length === 0) {
@@ -75,9 +87,7 @@ export function validateExtractionOutput(output: RecipeExtractionOutput | null):
   if (
     !output.name ||
     !output.recipeIngredient?.metric?.length ||
-    !output.recipeIngredient?.us?.length ||
-    !output.recipeInstructions?.metric?.length ||
-    !output.recipeInstructions?.us?.length
+    !output.recipeIngredient?.us?.length
   ) {
     return {
       valid: false,
@@ -104,18 +114,19 @@ export async function normalizeExtractionOutput(
   output: RecipeExtractionOutput,
   options: NormalizeExtractionOptions
 ): Promise<FullRecipeInsertDTO | null> {
-  const { url, image, imageCandidates, recipeId } = options;
+  const { url, image, imageCandidates, videos, recipeId, householdCategories } = options;
 
   // Build metric version for base normalization
   // The AI schema doesn't include image - it comes from HTML/video metadata
   const metricVersion = {
     ...output,
     image: image ?? imageCandidates,
+    video: videos,
     recipeIngredient: output.recipeIngredient.metric,
     recipeInstructions: output.recipeInstructions.metric,
   };
 
-  const normalized = await normalizeRecipeFromJson(metricVersion, recipeId);
+  const normalized = await normalizeRecipeFromJson(metricVersion, recipeId, householdCategories);
 
   if (!normalized) {
     aiLogger.warn(
@@ -142,6 +153,8 @@ export async function normalizeExtractionOutput(
     systemUsed: "us" as const,
   }));
 
+  // Both copies are written by the model; the recipe opens in the one the source used (#693).
+  normalized.systemUsed = output.sourceSystem;
   // Set URL if provided
   normalized.url = url ?? null;
   normalized.notes = typeof output.notes === "string" ? decode(output.notes) : null;
@@ -161,7 +174,7 @@ export async function normalizeExtractionOutput(
     ...metricIngredients,
     ...usIngredients.map((ing, i) => ({
       ingredientId: null,
-      ingredientName: ing.description,
+      ingredientName: headingOrName(ing),
       amount: ing.quantity != null ? ing.quantity : null,
       unit: ing.unitOfMeasureID,
       systemUsed: "us" as const,
@@ -171,11 +184,10 @@ export async function normalizeExtractionOutput(
 
   normalized.steps = [...metricSteps, ...usSteps];
 
-  const normalizedCategories = (output.categories ?? [])
-    .filter((category): category is string => typeof category === "string" && category.length > 0)
-    .map((category) => matchCategory(category))
-    .filter((category): category is RecipeCategory => category !== null)
-    .filter((category, index, categories) => categories.indexOf(category) === index);
+  const { categories: normalizedCategories, tags: categoryTags } = sortSourceCategories(
+    (output.categories ?? []).filter((category) => typeof category === "string"),
+    householdCategories
+  );
 
   normalized.categories = normalizedCategories;
 
@@ -185,13 +197,13 @@ export async function normalizeExtractionOutput(
   normalized.tags = normalizeEnrichmentTagNames([
     ...(normalized.tags ?? []).map((tag) => tag.name),
     ...(output.allergyIndications ?? []),
+    ...categoryTags,
   ]).map((name) => ({ name }));
 
-  // Log if no categories were matched (helps debug AI responses)
-  if (normalizedCategories.length === 0 && (output.categories?.length ?? 0) > 0) {
+  if (categoryTags.length > 0) {
     aiLogger.warn(
       { rawCategories: output.categories, recipeName: output.name },
-      "AI returned categories but none matched valid category names"
+      "AI returned categories outside the household's list, kept as tags"
     );
   }
 

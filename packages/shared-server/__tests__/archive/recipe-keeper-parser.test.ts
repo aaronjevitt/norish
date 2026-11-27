@@ -11,6 +11,7 @@ const mockAddFavorite = vi.fn();
 const mockCreateCookbook = vi.fn();
 const mockAddRecipeToCookbook = vi.fn();
 const mockSaveImageBytes = vi.fn();
+const mockListCategoryNames = vi.fn();
 
 vi.mock("@norish/config/env-config-server", () => ({
   SERVER_CONFIG: { UPLOADS_DIR: "/tmp/uploads" },
@@ -33,6 +34,9 @@ vi.mock("@norish/db/repositories/ratings", () => ({ rateRecipe: mockRateRecipe }
 vi.mock("@norish/db/repositories/favorites", () => ({ addFavorite: mockAddFavorite }));
 vi.mock("@norish/db/repositories/cuisines", () => ({
   listCuisines: vi.fn().mockResolvedValue([]),
+}));
+vi.mock("@norish/db/repositories/categories", () => ({
+  listCategoryNamesForUsers: mockListCategoryNames,
 }));
 vi.mock("@norish/db/repositories/cookbooks", () => ({
   findOwnCookbookIdByTitle: vi.fn().mockResolvedValue(null),
@@ -140,7 +144,7 @@ async function importBlocks(blocks: string[]) {
 
 describe("Recipe Keeper import", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    mockListCategoryNames.mockReset().mockResolvedValue(["Breakfast", "Lunch", "Dinner", "Snack"]);
     mockFindExistingRecipe.mockResolvedValue(null);
     mockCreateResolvedRecipe.mockImplementation(async (recipeId: string) => ({
       status: "inserted",
@@ -234,6 +238,26 @@ describe("Recipe Keeper import", () => {
     });
   });
 
+  it("matches a course to the household's Categories once per import, an unmatched one a Tag only", async () => {
+    mockListCategoryNames.mockResolvedValue(["Breakfast", "Lunch", "Dinner", "Snack", "Dessert"]);
+
+    const { dtos } = await importBlocks([
+      recipeBlock({
+        extra: `<div>Portate: <span>Dessert, Natale</span>
+          <meta content="Dessert" itemprop="recipeCourse">
+          <meta content="Natale" itemprop="recipeCourse"></div>`,
+      }),
+      recipeBlock({ id: "a2d1b0c4-6065-4737-9822-5183db1c447f", name: "Second" }),
+    ]);
+
+    expect(dtos[0]).toMatchObject({
+      tags: [{ name: "Dessert" }, { name: "Natale" }],
+      categories: ["Dessert"],
+    });
+    expect(mockListCategoryNames).toHaveBeenCalledTimes(1);
+    expect(mockListCategoryNames).toHaveBeenCalledWith(["user-1"]);
+  });
+
   it("files a recipe into its collections as the importer's cookbooks", async () => {
     const { dtos } = await importBlocks([
       recipeBlock({
@@ -268,6 +292,23 @@ describe("Recipe Keeper import", () => {
       "# Procedimento",
       "Servite.",
     ]);
+  });
+
+  it("keeps every word of a pasted list, and no separator as a step (#635)", async () => {
+    const { dtos } = await importBlocks([
+      recipeBlock({
+        ingredients: ["• 2 uova", "•", "Burro 20 g", "Scorsa di 1 limone", ".80 g di Pecorino"],
+        directions: ["-", "Montate le uova.", "-"],
+      }),
+    ]);
+
+    expect(
+      dtos[0].recipeIngredients.map(
+        (line: { amount: number | null; ingredientName: string }) =>
+          `${line.amount ?? ""} ${line.ingredientName}`
+      )
+    ).toEqual(["2 uova", "20 Burro", "1 Scorsa di limone", "80 di Pecorino"]);
+    expect(dtos[0].steps.map((step: { step: string }) => step.step)).toEqual(["Montate le uova."]);
   });
 
   it("keeps calories alone when they are the only nutrition supplied", async () => {

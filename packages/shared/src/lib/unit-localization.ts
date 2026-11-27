@@ -1,5 +1,6 @@
 import type { FlatUnitsMap, UnitsMap } from "@norish/config/zod/server-config";
 
+import type { UnitStyle } from "../contracts/zod/device-preferences";
 import { selectUnitForm } from "./unit-form-selector";
 
 /**
@@ -140,7 +141,10 @@ const CASED_UNIT_WORDS = new Set(["T", "t"]);
  * word means never depends on the order a server reads the map in.
  */
 export function foldUnitWord(word: string): string {
-  const bare = word.trim().replace(/\.+$/, "").replace(/\s+/g, " ");
+  const bare = word
+    .trim()
+    .replace(/(?<!\.)\.+$/, "")
+    .replace(/\s+/g, " ");
 
   return CASED_UNIT_WORDS.has(bare) ? bare : bare.toLowerCase();
 }
@@ -245,11 +249,31 @@ function getLocalizedUnitName(
   return forms[0]?.name ?? null;
 }
 
+/**
+ * Whether a unit's short form abbreviates its plural ("g" for "grams", "el"
+ * for "eetlepels") rather than being its singular ("cup", "leaf"): the last
+ * words differ, and the short one is two letters or shares under two with it.
+ */
+function isAbbreviation(short: string, plural: string): boolean {
+  const lastWord = (name: string) => name.trim().toLowerCase().split(/\s+/).at(-1) ?? "";
+  const a = lastWord(short);
+  const b = lastWord(plural);
+
+  if (a === b) return false;
+
+  let shared = 0;
+
+  while (shared < a.length && a[shared] === b[shared]) shared++;
+
+  return a.length <= 2 || shared < 2;
+}
+
 export function formatUnit(
   unitId: string,
   userLocale: string,
   config: UnitsMap,
-  quantity?: number | null
+  quantity?: number | null,
+  style: UnitStyle = "written"
 ): string {
   const unitDef = config[unitId];
 
@@ -258,10 +282,65 @@ export function formatUnit(
   const singular = getLocalizedUnitName(unitDef.short, userLocale);
   const plural = getLocalizedUnitName(unitDef.plural, userLocale);
 
+  if (style === "abbreviated" && singular && plural && isAbbreviation(singular, plural)) {
+    return singular;
+  }
+
   return (
     selectUnitForm(quantity, {
       singular,
       plural,
     }) ?? unitId
   );
+}
+
+/** A reader's unit formatters: a unit alone, and an amount with its unit. */
+export function createUnitFormatter({
+  locale,
+  units,
+  unitStyle,
+}: {
+  locale: string;
+  units: UnitsMap;
+  unitStyle?: UnitStyle;
+}) {
+  const toOneDecimal = (amount: number) =>
+    amount % 1 === 0 ? amount.toString() : amount.toFixed(1);
+
+  const formatUnitOnly = (
+    unit: string | null | undefined,
+    amount?: number | null | undefined
+  ): string => (unit ? formatUnit(unit, locale, units, amount, unitStyle) : "");
+
+  const join = (
+    amount: number | null | undefined,
+    unit: string | null | undefined,
+    spaceShortUnits: boolean
+  ): string => {
+    const hasAmount = !!amount || amount === 0;
+
+    if (!unit) return hasAmount ? `${toOneDecimal(amount ?? 0)}\u00D7` : "";
+
+    const localizedUnit = formatUnit(unit, locale, units, amount, unitStyle);
+
+    if (!hasAmount) return localizedUnit;
+
+    return spaceShortUnits || localizedUnit.length > 2
+      ? `${toOneDecimal(amount ?? 0)} ${localizedUnit}`
+      : `${toOneDecimal(amount ?? 0)}${localizedUnit}`;
+  };
+
+  /** A unitless amount reads as a count ("2×"); a unit longer than two letters gets a space. */
+  const formatAmountUnit = (
+    amount: number | null | undefined,
+    unit: string | null | undefined
+  ): string => join(amount, unit, false);
+
+  /** As `formatAmountUnit`, with the space before every unit ("1 lb"), as the recipe page reads. */
+  const formatSpacedAmountUnit = (
+    amount: number | null | undefined,
+    unit: string | null | undefined
+  ): string => join(amount, unit, true);
+
+  return { formatAmountUnit, formatSpacedAmountUnit, formatUnitOnly, locale, units };
 }

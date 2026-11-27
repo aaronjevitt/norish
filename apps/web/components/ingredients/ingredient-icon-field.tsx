@@ -1,26 +1,24 @@
 "use client";
 
 import { useRef } from "react";
-import { useTRPC } from "@/app/providers/trpc-provider";
-import { usePanelPortalContainer } from "@/components/Panel/Panel";
+import { PanelPortal } from "@/components/Panel/Panel";
 import { cssAIIconColor } from "@/config/css-tokens";
-import { usePermissionsContext } from "@/context/permissions-context";
-import { showSafeErrorToast } from "@/lib/ui/safe-error-toast";
 import { ArrowUpTrayIcon, SparklesIcon, TrashIcon } from "@heroicons/react/16/solid";
 import { Dropdown, Label, Spinner } from "@heroui/react";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 
+import type { IngredientItem, StoredIcon } from "@norish/shared-react/ingredients";
+import { useIngredientIconMutations } from "@norish/shared-react/ingredients";
+import { useHiddenItemVisibility, usePermissions } from "@norish/shared-react/reader";
 import { ICON_PICTURE_MIME_TYPES } from "@norish/shared/contracts";
 
-import type { IngredientItem } from "./types";
-import { IngredientIcon, useIngredientIconsHidden } from "./ingredient-icon";
+import { IngredientIcon } from "./ingredient-icon";
 
 /**
  * The icon as the panel's draft holds it: unchanged (undefined), a stored
  * file to make the food's own, or the food's own removed (null).
  */
-export type IconDraft = { file: string; address: string } | null | undefined;
+export type IconDraft = StoredIcon | null | undefined;
 
 /**
  * The food's Ingredient Icon at the head of its panel. One the viewer may
@@ -33,30 +31,24 @@ export type IconDraft = { file: string; address: string } | null | undefined;
 export function IngredientIconField({
   item,
   draft,
-  busy,
   onDraftChange,
 }: {
   item: IngredientItem;
   draft: IconDraft;
-  busy: boolean;
   onDraftChange: (draft: IconDraft) => void;
 }) {
   const t = useTranslations("settings.ingredients.icon");
-  const tIngredients = useTranslations("settings.ingredients");
-  const trpc = useTRPC();
-  const portalContainer = usePanelPortalContainer();
-  const picker = useRef<HTMLInputElement>(null);
-  const upload = useMutation(trpc.ingredients.uploadIcon.mutationOptions());
-  const generate = useMutation(trpc.ingredients.generateIcon.mutationOptions());
-  const { canDrawImages } = usePermissionsContext();
-  const hidden = useIngredientIconsHidden();
+  const pickerRef = useRef<HTMLInputElement>(null);
+  const icons = useIngredientIconMutations(item.id);
+  const canDrawImages = usePermissions((p) => p.canDrawImages);
+  const { showIngredientIcons } = useHiddenItemVisibility();
 
-  if (hidden) return null;
+  if (!showIngredientIcons) return null;
 
   // A removed own icon shows the placeholder until Save brings back what it falls back to.
   const shown = draft === undefined ? (item.icon ?? null) : (draft?.address ?? null);
   const hasOwn = draft === undefined ? Boolean(item.ownIcon) : draft !== null;
-  const pending = upload.isPending || generate.isPending;
+  const pending = icons.isPending;
   const icon = (
     <span className="relative block">
       <IngredientIcon placeholder size="panel" src={shown} />
@@ -71,43 +63,21 @@ export function IngredientIconField({
   if (!item.canEdit) return <span data-testid="ingredient-panel-icon">{icon}</span>;
 
   const uploadPicture = async (file: File) => {
-    const form = new FormData();
+    const stored = await icons.upload(file);
 
-    form.set("ingredientId", item.id);
-    form.set("image", file);
-    try {
-      const stored = await upload.mutateAsync(form);
-
-      onDraftChange({ file: stored.file, address: stored.address });
-    } catch (error) {
-      showSafeErrorToast({
-        title: tIngredients("errors.title"),
-        description: t("failed"),
-        error,
-        context: "ingredients:upload-icon",
-      });
-    }
+    if (stored) onDraftChange(stored);
   };
 
   const generateIcon = async () => {
-    try {
-      const drawn = await generate.mutateAsync({ ingredientId: item.id });
+    const drawn = await icons.generate();
 
-      onDraftChange({ file: drawn.file, address: drawn.address });
-    } catch (error) {
-      showSafeErrorToast({
-        title: tIngredients("errors.title"),
-        description: t("generateFailed"),
-        error,
-        context: "ingredients:generate-icon",
-      });
-    }
+    if (drawn) onDraftChange(drawn);
   };
 
   return (
     <>
       <input
-        ref={picker}
+        ref={pickerRef}
         accept={ICON_PICTURE_MIME_TYPES.join(",")}
         className="hidden"
         data-testid="ingredient-icon-file"
@@ -124,44 +94,46 @@ export function IngredientIconField({
           aria-label={t("change")}
           className="hover:bg-default/40 focus-visible:ring-focus shrink-0 cursor-[var(--cursor-interactive)] rounded-xl p-1 focus-visible:ring-2 focus-visible:outline-none"
           data-testid="ingredient-panel-icon"
-          isDisabled={busy || pending}
+          isDisabled={pending}
         >
           {icon}
         </Dropdown.Trigger>
-        <Dropdown.Popover UNSTABLE_portalContainer={portalContainer} className="bg-overlay">
-          <Dropdown.Menu aria-label={t("change")}>
-            <Dropdown.Item
-              id="upload"
-              textValue={t("upload")}
-              onAction={() => picker.current?.click()}
-            >
-              <ArrowUpTrayIcon className="size-4" />
-              <Label>{t("upload")}</Label>
-            </Dropdown.Item>
-            {canDrawImages ? (
+        <PanelPortal>
+          <Dropdown.Popover className="bg-overlay">
+            <Dropdown.Menu aria-label={t("change")}>
               <Dropdown.Item
-                id="generate"
-                textValue={t("generate")}
-                onAction={() => void generateIcon()}
+                id="upload"
+                textValue={t("upload")}
+                onAction={() => pickerRef.current?.click()}
               >
-                <SparklesIcon className={`size-4 ${cssAIIconColor}`} />
-                <Label>{t("generate")}</Label>
+                <ArrowUpTrayIcon className="size-4" />
+                <Label>{t("upload")}</Label>
               </Dropdown.Item>
-            ) : null}
-            {hasOwn ? (
-              <Dropdown.Item
-                className="text-danger"
-                id="remove"
-                textValue={t("remove")}
-                variant="danger"
-                onAction={() => onDraftChange(item.ownIcon ? null : undefined)}
-              >
-                <TrashIcon className="size-4" />
-                <Label>{t("remove")}</Label>
-              </Dropdown.Item>
-            ) : null}
-          </Dropdown.Menu>
-        </Dropdown.Popover>
+              {canDrawImages ? (
+                <Dropdown.Item
+                  id="generate"
+                  textValue={t("generate")}
+                  onAction={() => void generateIcon()}
+                >
+                  <SparklesIcon className={`size-4 ${cssAIIconColor}`} />
+                  <Label>{t("generate")}</Label>
+                </Dropdown.Item>
+              ) : null}
+              {hasOwn ? (
+                <Dropdown.Item
+                  className="text-danger"
+                  id="remove"
+                  textValue={t("remove")}
+                  variant="danger"
+                  onAction={() => onDraftChange(item.ownIcon ? null : undefined)}
+                >
+                  <TrashIcon className="size-4" />
+                  <Label>{t("remove")}</Label>
+                </Dropdown.Item>
+              ) : null}
+            </Dropdown.Menu>
+          </Dropdown.Popover>
+        </PanelPortal>
       </Dropdown>
     </>
   );

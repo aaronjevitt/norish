@@ -1,57 +1,42 @@
 ---
 sidebar_position: 4
-title: Ingredients
-description: The food catalogue behind aisles, prices, the pantry and nutrition.
+title: Manage ingredients
+description: Edit ingredients, translations, nutrition and icons.
 ---
 
-# Ingredients
+# Manage ingredients
 
-Norish keeps a catalogue of **ingredients** for the whole server. Each
-ingredient is one food, with its names in other languages and its nutrition
-when known. So:
+In **Settings**, open **Ingredients**. Search with parts of words in any order.
+For example, "olive ex" finds "Extra virgin olive oil".
 
-- an [aisle](./aisles.md) set for "onion" also works for "onions" and "ui"
-- a [product](./prices.md) linked to "milk" also works for "melk"
-- "onion" in the [pantry](./pantry.md) also covers its translations
+![The Ingredients catalogue](/img/screenshots/ingredients-list.png)
 
-Find it under **Settings => Ingredients**.
+Open an ingredient to edit its name, add translations, or link it to a parent
+such as "onion" for "red onion". Deleting an entry keeps the original text in
+recipes and groceries. Check the confirmation before deleting.
 
-## Catalogue source
+## Correct nutrition
 
-Norish starts from the [Open Food Facts](https://world.openfoodfacts.org)
-ingredients list and refreshes it every night.
+The Nutrition card on a recipe shows values per serving. If Norish calculates
+them, the card lists any ingredients it left out.
 
-A new name from a recipe, grocery or pantry is matched to an existing
-ingredient, ignoring plurals, amounts, units and preparation. "finely chopped
-onions" matches "onion", and "4 el bosui" matches "bosui". When nothing
-matches and AI is set up, AI decides where the name belongs, and the ingredient
-is **flagged** for review.
+Open **Nutrition** and select **Correct**. Pick a food from the database or
+enter the values from the label. You can also correct the weight of a piece
+or spoonful. Corrections apply to your household.
 
-![The Ingredients page, with a flagged ingredient](/img/screenshots/ingredients-page.png)
+![Correcting the weight of a teaspoon of cumin from a label](/img/screenshots/ingredients-nutrition-correction.png)
 
-An ingredient filed under a parent uses the parent's aisle, nutrition and icon
-until it has its own.
+## Change an icon
 
-## Cleaning names
+Select the ingredient's icon to **Upload a picture**, **Generate with AI**, or
+**Remove icon**. Use **Hidden items** in your account settings to hide icons.
 
-Names from recipes and shops can carry words that aren't the food, like "GR OF CANNED TUNA".
-**Fix catalogue** at the top of the page has AI suggest a
-clean name, "Canned Tuna", keeping the language and the brand.
-Suggestions wait under **Suggestions** until you accept or dismiss them.
+## Review AI changes {#ai-cleanup}
 
-![Fix catalogue](/img/screenshots/ingredients-clean-names.png)
+If your administrator has enabled [AI cleanup](../configuration/ai-provider.md#ingredient-catalogue),
+open **Changed by AI** to review recent edits. Choose **Keep** or **Undo**,
+including for ingredients that were merged or deleted.
 
-Administrators can have new ingredients cleaned automatically, see
-[New ingredients](../configuration/ai-provider.md#new-ingredients).
-
-## Data sources
-
-The catalogue is built on the Open Food Facts ingredients taxonomy, under the
-[Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/).
-Nutrition comes from CIQUAL 2025 and CALNUT (ANSES), USDA FoodData Central and
-CoFID.
-
-![The Data sources section of the Ingredients page](/img/screenshots/ingredients-data-sources.png)
-
-Administrators can point the nightly fetch at a mirror, or turn it off, with
-[`INGREDIENT_CATALOGUE_URL`](../configuration/server-runtime.md#ingredient-catalogue).
+The starting catalogue uses the
+[Open Food Facts taxonomy](https://world.openfoodfacts.org) under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).

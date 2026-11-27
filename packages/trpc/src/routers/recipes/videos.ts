@@ -1,5 +1,4 @@
 import path from "path";
-import { z } from "zod";
 
 import {
   addRecipeVideos,
@@ -15,9 +14,11 @@ import { ALLOWED_VIDEO_MIME_SET } from "@norish/shared/contracts";
 import { DeleteRecipeVideoInputSchema, MAX_RECIPE_VIDEOS } from "@norish/shared/contracts/zod";
 
 import type { FormDataInput, UploadedFile } from "../../form-data";
+import { afterCommit } from "../../after-commit";
 import { formDataInputSchema, getUploadedFile } from "../../form-data";
 import { authedProcedure } from "../../middleware";
 import { router } from "../../trpc";
+import { announceRecipeUpdated, assertRecipeAccess, createSettled, mediaRecipeId } from "./helpers";
 
 // --- Shared Helpers ---
 
@@ -66,7 +67,7 @@ async function extractAndValidateVideo(formData: FormDataInput): Promise<VideoVa
 const uploadGalleryVideo = authedProcedure
   .input(formDataInputSchema)
   .mutation(async ({ ctx, input }) => {
-    const recipeId = input.get("recipeId") as string | null;
+    const recipeId = mediaRecipeId(input.get("recipeId"));
     const orderStr = input.get("order") as string | null;
     const durationStr = input.get("duration") as string | null;
 
@@ -75,6 +76,11 @@ const uploadGalleryVideo = authedProcedure
     if (!recipeId) {
       return { success: false, error: "Recipe ID is required" };
     }
+
+    // A create of this id still running links the file once it is stored.
+    await createSettled(recipeId);
+    // A recipe not stored yet (the new-recipe form uploads first) is the caller's own.
+    await assertRecipeAccess(ctx, recipeId, "edit");
 
     // Check max videos limit
     const currentCount = await countRecipeVideos(recipeId);
@@ -121,6 +127,8 @@ const uploadGalleryVideo = authedProcedure
         }
 
         const versionedVideoRecord = videoRecord as typeof videoRecord & { version: number };
+
+        await afterCommit(ctx, "announcing the recipe", () => announceRecipeUpdated(ctx, recipeId));
 
         log.info(
           { userId: ctx.user.id, recipeId, url: savedVideo.video, videoId: videoRecord.id },
@@ -169,26 +177,15 @@ const deleteGalleryVideo = authedProcedure
   .mutation(async ({ ctx, input }) => {
     log.debug({ userId: ctx.user.id, videoId: input.videoId }, "Deleting gallery video");
 
+    const videoRecord = await getRecipeVideoById(input.videoId);
+
+    if (!videoRecord) {
+      return { success: false, error: "Video not found" };
+    }
+
+    await assertRecipeAccess(ctx, videoRecord.recipeId, "edit");
+
     try {
-      // Get video record to get the URL
-      const videoRecord = await getRecipeVideoById(input.videoId);
-
-      if (!videoRecord) {
-        return { success: false, error: "Video not found" };
-      }
-
-      // Delete from filesystem
-      try {
-        await deleteVideoByUrl(videoRecord.video);
-      } catch (fsError) {
-        // Log but don't fail - file might already be deleted
-        log.warn(
-          { userId: ctx.user.id, videoId: input.videoId, error: fsError },
-          "Could not delete gallery video file"
-        );
-      }
-
-      // Delete from database
       const result = await deleteRecipeVideoById(input.videoId, input.version);
 
       if (result.stale) {
@@ -199,6 +196,21 @@ const deleteGalleryVideo = authedProcedure
 
         return { success: true, stale: true };
       }
+
+      // The row goes first: a stale delete removes nothing, the file included.
+      try {
+        await deleteVideoByUrl(videoRecord.video);
+      } catch (fsError) {
+        // Log but don't fail - file might already be deleted
+        log.warn(
+          { userId: ctx.user.id, videoId: input.videoId, error: fsError },
+          "Could not delete gallery video file"
+        );
+      }
+
+      await afterCommit(ctx, "announcing the recipe", () =>
+        announceRecipeUpdated(ctx, videoRecord.recipeId)
+      );
 
       log.info(
         { userId: ctx.user.id, videoId: input.videoId, url: videoRecord.video },

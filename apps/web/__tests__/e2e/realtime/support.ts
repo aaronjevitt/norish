@@ -1,16 +1,14 @@
 import type { Page, WebSocket as PageSocket } from "@playwright/test";
-import { request } from "@playwright/test";
+import { expect, request } from "@playwright/test";
 import { WebSocket as RawSocket } from "ws";
 
-import type { Identity, RealtimeStack, SessionCookies } from "./fixture";
-import { withDatabase } from "../harness/database";
-import { waitForSocket } from "./fixture";
+import { findNewestGroceryNamed } from "@norish/db/repositories/groceries";
+
+import type { Identity, RealtimeStack } from "./fixture";
+import { closePanel, rowFor } from "../harness/groceries";
+import { callTrpc, cookieHeader } from "../harness/trpc";
 
 const TRPC_JSON = { "content-type": "application/json" };
-
-function cookieHeader(cookies: SessionCookies): string {
-  return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
-}
 
 /** Call one tRPC mutation over HTTP as the context's user, the way the app does. */
 export async function callMutation<T = unknown>(
@@ -30,53 +28,47 @@ export async function callMutation<T = unknown>(
   return { ok: response.ok(), status: response.status(), data: body?.result?.data?.json ?? null };
 }
 
+/** Read one tRPC query that takes no input over HTTP as the context's user. */
+export async function callQuery<T>(page: Page, baseURL: string, procedure: string): Promise<T> {
+  const response = await page.request.get(`${baseURL}/api/trpc/${procedure}`, {
+    headers: { origin: baseURL },
+  });
+
+  if (!response.ok()) throw new Error(`${procedure} failed with HTTP ${response.status()}`);
+
+  return ((await response.json()) as { result: { data: { json: T } } }).result.data.json;
+}
+
 export interface HouseholdRow {
   id: string;
-  joinCode: string;
+  /** Only the household's admin is shown the code. */
+  joinCode: string | null;
 }
 
-/**
- * The household a user belongs to, once the asynchronous create/join has
- * landed. Create inserts the household with a code and then replaces it
- * (version 2), so a household is read only once its code is the one that stays.
- */
+/** The household as `identity` reads it: null until the asynchronous create or join has made them a member. */
 export async function readHousehold(
   stack: RealtimeStack,
-  userId: string
+  identity: Identity
 ): Promise<HouseholdRow | null> {
-  return withDatabase(stack.server.databaseUrl, async (database) => {
-    const rows = await database.query<{ id: string; join_code: string | null }>(
-      `select h.id, h.join_code
-         from households h
-         join household_users hu on hu.household_id = h.id
-        where hu.user_id = $1
-          and h.version > 1`,
-      [userId]
-    );
-    const row = rows.rows[0];
+  const { household } = await callTrpc<{
+    household: { id: string; joinCode?: string | null } | null;
+  }>(stack.baseURL, stack.cookies[identity], "households.get");
 
-    return row && row.join_code ? { id: row.id, joinCode: row.join_code } : null;
-  });
+  return household ? { id: household.id, joinCode: household.joinCode ?? null } : null;
 }
 
+/** The newest grocery by this name: a new grocery takes the top of its store's list. */
 export async function readGrocery(
-  stack: RealtimeStack,
   name: string
 ): Promise<{ id: string; version: number; isDone: boolean } | null> {
-  return withDatabase(stack.server.databaseUrl, async (database) => {
-    const rows = await database.query<{ id: string; version: number; is_done: boolean }>(
-      `select id, version, is_done from groceries where name = $1 order by created_at desc limit 1`,
-      [name]
-    );
-    const row = rows.rows[0];
+  const grocery = await findNewestGroceryNamed(name);
 
-    return row ? { id: row.id, version: row.version, isDone: row.is_done } : null;
-  });
+  return grocery ? { id: grocery.id, version: grocery.version, isDone: grocery.isDone } : null;
 }
 
 /**
  * Revoke every session of a user, the way Better Auth does it (sessions live
- * in Redis, so a row delete would not do). The browser keeps its cookie; the
+ * in Valkey, so a row delete would not do). The browser keeps its cookie; the
  * next thing to present it learns that it is worthless.
  */
 export async function revokeSessions(stack: RealtimeStack, identity: Identity): Promise<void> {
@@ -128,11 +120,48 @@ export function recordFrames(page: Page): FrameLog {
   return log;
 }
 
-/** Open `/groceries` and wait until the page's socket is connected. */
-export async function openGroceries(page: Page): Promise<void> {
-  await page.goto("/groceries");
-  await page.getByRole("button", { name: "Add Item" }).waitFor();
-  await waitForSocket(page, 1);
+/** Which of the named subscriptions the server has yet to send their first item, the Cursor Mark. */
+export function pathsNotLive(log: FrameLog, paths: string[]): string[] {
+  const pathOf = new Map<string, string>();
+  const liveIds = new Set<string>();
+
+  for (const frame of log.frames) {
+    let messages: unknown;
+
+    try {
+      messages = JSON.parse(frame.payload);
+    } catch {
+      continue;
+    }
+
+    for (const message of [messages].flat() as Array<{
+      id?: number | string;
+      method?: string;
+      params?: { path?: string };
+      result?: { type?: string };
+    }>) {
+      const key = `${frame.socket}:${message.id}`;
+
+      if (frame.direction === "sent" && message.method === "subscription") {
+        pathOf.set(key, message.params?.path ?? "");
+      } else if (frame.direction === "sent" && message.method === "subscription.stop") {
+        liveIds.delete(key);
+      } else if (frame.direction === "received" && message.result?.type === "data") {
+        liveIds.add(key);
+      }
+    }
+  }
+  const live = new Set([...liveIds].map((key) => pathOf.get(key) ?? ""));
+
+  return paths.filter((path) => !live.has(path));
+}
+
+/**
+ * Until the server has sent each named subscription its first item, the Cursor Mark: it
+ * listens before it sends one, so an event published after it reaches the page.
+ */
+export async function waitForLive(log: FrameLog, paths: string[]): Promise<void> {
+  await expect.poll(() => pathsNotLive(log, paths), { timeout: 30_000 }).toEqual([]);
 }
 
 /** Add a grocery through the panel, the way a cook does, and wait for its row. */
@@ -141,12 +170,7 @@ export async function addGrocery(page: Page, name: string): Promise<void> {
   await page.getByPlaceholder("e.g., 2 lbs chicken breast").fill(name);
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await rowFor(page, name).waitFor();
-  await page.getByRole("button", { name: "Close panel" }).click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-}
-
-export function rowFor(page: Page, name: string) {
-  return page.locator(`[data-grocery-name="${name}"]`).first();
+  await closePanel(page);
 }
 
 /**
@@ -176,8 +200,8 @@ export function sessionHeaders(stack: RealtimeStack, identity: Identity): Record
   return { cookie: cookieHeader(stack.cookies[identity]) };
 }
 
-export async function redisClientCount(stack: RealtimeStack): Promise<number> {
-  const list = await stack.server.redisCli("client", "list");
+export async function valkeyClientCount(stack: RealtimeStack): Promise<number> {
+  const list = await stack.server.valkeyCli("client", "list");
 
   // The CLI that ran the command is one of the listed clients; it is there
   // every time, so it cancels out of any comparison.

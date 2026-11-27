@@ -6,58 +6,73 @@ description: What the server owner and admins can change from the app.
 
 # Admin settings
 
-Server settings are managed under **Settings => Admin**.
-Most changes apply right away. Settings that need a restart have a badge
-saying so.
-
-- [Users](./users.md)
-- Registration, whether new accounts are allowed
-- [Permissions](#permissions) for recipes and ingredients
-- Sign-in providers
-- OIDC claim mapping for admin roles and household auto-join
-- Content detection: units, [ingredient words](#ingredient-words), content
-  indicators and recurrence
-- AI and video processing, see [AI provider](./ai-provider.md)
-- The [job queues](#job-queues)
-- The scheduler and a server restart
-
-## Ingredient words
-
-**Content detection => Ingredient words** lists the words Norish ignores when
-it matches an ingredient name to a food. The list is per locale:
-
-- `preparation`: how a food is prepared, like "chopped" or "diced"
-- `sizes`: like "large" or "small"
-- `approximately`: like "about"
-- `connectors`: words between a measure and the food, like "of" in "a pinch of
-  nutmeg"
-- `joiners`: words between two preparations, like "and" in "peeled and
-  chopped"
-- `servedWith`: what the food comes in, like "in" in "tuna in olive oil", which
-  is tuna
-- `notFoods`: words that are never a food on their own, like "and" or "with"
-- `inflections`: plural and diminutive endings, so "onions" becomes "onion" and
-  "cherries" becomes "cherry"
+Open **Settings**, then **Admin**. A badge marks settings that require a restart.
 
 ## Permissions
 
-**Recipes** sets who may view, edit and delete a recipe someone else added:
-everyone, the household, or only the owner.
+Use **Recipes** to choose who can view, edit or delete someone else's recipe.
+Choose everyone, the household or the owner.
 
-**Ingredients** sets who may edit an ingredient someone else added. The whole
-server shares one [ingredient catalogue](../groceries/ingredients.md).
+**Ingredients** controls who can edit a shared catalogue entry. **Household**
+is the default. Merging entries requires edit permission on both. Anyone can
+add a translation.
 
-- **Everyone**: any signed-in user.
-- **Household**: the person who added it and their household. This is the
-  default.
-- **Owner only**: only the person who added it.
+## Ingredient words
 
-Merging two ingredients needs permission on both. Anyone can add a translation.
+In admin settings, open **Content detection**, then **Ingredient words**.
+Each language has a list. Norish checks all lists when it reads an ingredient.
+
+| Setting         | Example                                                           |
+| --------------- | ----------------------------------------------------------------- |
+| `preparation`   | Ignore "finely chopped" in "finely chopped onion".                |
+| `sizes`         | Ignore "large" in "2 large onions".                               |
+| `approximately` | Ignore "about" in "about 200 g flour".                            |
+| `connectors`    | Ignore "of" in "a pinch of nutmeg".                               |
+| `joiners`       | Ignore "and" between preparations in "peeled and chopped ginger". |
+| `together`      | Add both foods in "salt and pepper". Also accepts `&` and `+`.    |
+| `alternatives`  | Add the first food in "butter or oil". Also accepts `/`.          |
+| `endsBefore`    | Read "tuna" from "tuna in olive oil".                             |
+| `forms`         | Read "chicken" from "chicken strips".                             |
+| `notFoods`      | Ignore words such as "the" or "some" on their own.                |
+| `inflections`   | Match "onions" to "onion".                                        |
+
+Norish splits a line only when it knows each food. A known name such as
+"mac and cheese" stays together.
 
 ## Job queues
 
-Imports, enrichment and other long tasks run as background jobs.
-**Settings => Admin => Job queues** lists them as waiting, running, finished or
-failed. Open a job to see further details about the task.
+Open **Job queues** in admin settings to check an import or AI job. Select a job
+for details.
 
-![Job details with the models a job asked](/img/screenshots/admin-job-details.png)
+![Job details showing the models used](/img/screenshots/admin-job-details.png)
+
+### Cancelling a job
+
+![A cancelled job in the job monitor](/img/screenshots/admin-job-cancelled.png)
+
+Open a running job and select **Stop**. AI requests stop at once. Other jobs
+finish their current step. Select **Retry** to run a cancelled job again.
+
+## Manage users
+
+Open **Users** in admin settings to manage accounts.
+
+![The Users card in admin settings](/img/screenshots/admin-users.png)
+
+### Roles
+
+The first account owns the server. Use the shield button to grant or revoke
+admin access. You can change roles for other accounts except the owner.
+
+### Delete a user
+
+Select the bin button and confirm. To delete your own account, use account
+settings. The owner is protected in this list.
+
+Deletion removes the user's groceries, meal plan, cookbook memberships and
+preferences. Another member takes over their household if one remains. The
+user's recipes become visible to everyone on the server.
+
+:::warning
+Account deletion is permanent.
+:::

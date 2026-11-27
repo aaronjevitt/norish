@@ -30,11 +30,13 @@ const connectionManager = vi.hoisted(() => ({
 }));
 
 vi.mock("@norish/auth/session", () => ({ getVerifiedSession }));
+vi.mock("@norish/auth/api-key-rate-limit", () => ({ apiKeyRetryAfter: () => null }));
 vi.mock("@norish/config/env-config-server", () => ({
   SERVER_CONFIG: {
     NODE_ENV: "production",
     AUTH_URL: "https://norish.example",
-    TRUSTED_ORIGINS: ["https://alt.example:8443"],
+    // A custom scheme parses to the opaque origin "null", which must not become trusted.
+    TRUSTED_ORIGINS: ["https://alt.example:8443", "norish://"],
   },
 }));
 vi.mock("@norish/shared-server/logger", () => ({ trpcLogger: logger }));
@@ -95,7 +97,6 @@ async function connectAuthenticated(): Promise<WebSocket> {
 }
 
 beforeEach(async () => {
-  vi.clearAllMocks();
   getVerifiedSession.mockResolvedValue(identity);
   connectionManager.startConnectionInvalidation.mockReturnValue(connectionManager.stopInvalidation);
 
@@ -127,6 +128,12 @@ describe("isTrustedWebSocketOrigin", () => {
     expect(isTrustedWebSocketOrigin("https://norish.example:444", "127.0.0.1:3000")).toBe(false);
     expect(isTrustedWebSocketOrigin("null", "127.0.0.1:3000")).toBe(false);
     expect(isTrustedWebSocketOrigin("not a url", "127.0.0.1:3000")).toBe(false);
+  });
+
+  it("never trusts an opaque origin, even with a custom scheme in TRUSTED_ORIGINS", () => {
+    expect(isTrustedWebSocketOrigin("null", "127.0.0.1:3000")).toBe(false);
+    expect(isTrustedWebSocketOrigin("norish://", "127.0.0.1:3000")).toBe(false);
+    expect(isTrustedWebSocketOrigin("evil://app", "127.0.0.1:3000")).toBe(false);
   });
 });
 
@@ -196,7 +203,7 @@ describe("upgrade", () => {
   });
 
   it("treats a verification failure like no session", async () => {
-    getVerifiedSession.mockRejectedValue(new Error("redis down"));
+    getVerifiedSession.mockRejectedValue(new Error("valkey down"));
 
     const outcome = await connect();
 

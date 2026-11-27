@@ -4,14 +4,16 @@
  * The two paths a shopper actually walks: a name the Store recognises without
  * being asked, which is priced on its own; and a name it does not, which
  * opens the picker and is chosen by hand. The real Norish server, database,
- * Redis, the always-on store lookup worker, the reader, tRPC and realtime are
+ * Valkey, the always-on store lookup worker, the reader, tRPC and realtime are
  * all in the path — only the supermarket is ours, because visiting a real one
  * from a test suite would be flaky and rude in equal measure.
  */
 import type { Page } from "@playwright/test";
 
 import type { FakeShop } from "../harness/fake-shop";
+import type { AIE2EStack } from "./fixture";
 import { createFakeShop } from "../harness/fake-shop";
+import { closePanel, rowFor } from "../harness/groceries";
 import { expect, test } from "./fixture";
 import { dragRowTo } from "./grocery-dnd-support";
 import {
@@ -27,11 +29,13 @@ const STORE_NAME = "E2E Shop";
 
 let shop: FakeShop;
 let page: Page;
+let stack: AIE2EStack;
 
 test.beforeAll(async ({ browser, aiStack }) => {
+  stack = aiStack;
   shop = createFakeShop();
   await shop.start();
-  await createShopStore(STORE_NAME, shop.url);
+  await createShopStore(stack, STORE_NAME, shop.url);
 
   const context = await browser.newContext({
     baseURL: aiStack.baseURL,
@@ -61,20 +65,14 @@ async function addGroceryToShop(name: string, shown: string = name): Promise<voi
   await expect(page.getByText(shown).first()).toBeVisible();
   // The add panel stays open for batch adding; the list underneath is what
   // every assertion here is about.
-  await page.getByRole("button", { name: "Close panel" }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
-}
-
-/** One grocery's own row, whichever Store's section it is sitting in. */
-function rowFor(name: string) {
-  return page.locator(`[data-grocery-name="${name}"]`).first();
+  await closePanel(page);
 }
 
 /** Move a grocery into another Store's section the way a shopper does. */
 async function dragGroceryToStore(name: string, storeName: string): Promise<void> {
   const target = page.locator(`[data-store-drop-target]`).filter({ hasText: storeName }).first();
 
-  await dragRowTo(page, rowFor(name), target);
+  await dragRowTo(page, rowFor(page, name), target);
 }
 
 test("a name the shop states unmistakably is priced without being asked", async () => {
@@ -83,7 +81,7 @@ test("a name the shop states unmistakably is priced without being asked", async 
   // The Store has been asked and has not answered: the row says so with a
   // loader — a Pending Link, written before the job — rather than a blank
   // that reads as failure.
-  await expect(rowFor("oude kaas").getByTestId("grocery-price-pending")).toBeVisible({
+  await expect(rowFor(page, "oude kaas").getByTestId("grocery-price-pending")).toBeVisible({
     timeout: 15_000,
   });
 
@@ -93,10 +91,10 @@ test("a name the shop states unmistakably is priced without being asked", async 
   const price = page.getByTestId("grocery-price").first();
 
   await expect(price).toContainText(/4[.,]99/, { timeout: 60_000 });
-  await expect(rowFor("oude kaas").getByTestId("grocery-price-pending")).toBeHidden();
+  await expect(rowFor(page, "oude kaas").getByTestId("grocery-price-pending")).toBeHidden();
   // The row says which of the shop's products that price is for.
   await expect(page.getByTestId("grocery-product").first()).toHaveText("Oude kaas");
-  expect((await readStoredLink("oude kaas"))?.productName).toBe("Oude kaas");
+  expect((await readStoredLink(stack, "oude kaas"))?.productName).toBe("Oude kaas");
 });
 
 test("the grocery's own panel says which product it is, and can be pointed at another", async () => {
@@ -118,12 +116,12 @@ test("the grocery's own panel says which product it is, and can be pointed at an
   await page.getByRole("option", { name: /Roomboter/ }).click({ timeout: 30_000 });
 
   // Still nothing written: the panel's own Save is what commits a choice.
-  expect((await readStoredLink("oude kaas"))?.productName).toBe("Oude kaas");
+  expect((await readStoredLink(stack, "oude kaas"))?.productName).toBe("Oude kaas");
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await expect
-    .poll(async () => (await readStoredLink("oude kaas"))?.productName, { timeout: 30_000 })
+    .poll(async () => (await readStoredLink(stack, "oude kaas"))?.productName, { timeout: 30_000 })
     .toBe("Roomboter");
   await expect(page.getByTestId("grocery-product").first()).toHaveText("Roomboter");
 });
@@ -164,7 +162,9 @@ test("a name the shop does not state is left to the shopper, and priced on Save"
   // A Miss is written, so the name is not searched again every time the list
   // is opened, and the row simply carries no price rather than an error.
   await expect
-    .poll(async () => (await readStoredLink("beleg"))?.productName ?? "miss", { timeout: 60_000 })
+    .poll(async () => (await readStoredLink(stack, "beleg"))?.productName ?? "miss", {
+      timeout: 60_000,
+    })
     .toBe("miss");
 
   await page.reload();
@@ -178,12 +178,12 @@ test("a name the shop does not state is left to the shopper, and priced on Save"
   await expect(page.getByTestId("grocery-product-field")).toHaveValue("Bruin brood");
 
   // Nothing is written until the panel's own Save.
-  expect((await readStoredLink("beleg"))?.productName ?? null).toBeNull();
+  expect((await readStoredLink(stack, "beleg"))?.productName ?? null).toBeNull();
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await expect
-    .poll(async () => (await readStoredLink("beleg"))?.productName, { timeout: 30_000 })
+    .poll(async () => (await readStoredLink(stack, "beleg"))?.productName, { timeout: 30_000 })
     .toBe("Bruin brood");
 
   await expect(
@@ -208,8 +208,8 @@ test("a shop that answers nothing takes a price by hand, with no button to press
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await expect
-    .poll(async () => (await readStoredLink("sterrenstof"))?.price, { timeout: 30_000 })
-    .toBe("3.50");
+    .poll(async () => (await readStoredLink(stack, "sterrenstof"))?.price, { timeout: 30_000 })
+    .toBe(3.5);
 
   // Reopened, the panel offers the page that was typed.
   await page.getByText("sterrenstof").first().click();
@@ -241,19 +241,19 @@ test("a product chosen while adding is not overruled by the lookup queued for it
   // Long enough for the always-on lookup queue to have had its say.
   await page.waitForTimeout(10_000);
 
-  expect((await readStoredLink("kaasplakken"))?.productName).toBe("Roomboter");
+  expect((await readStoredLink(stack, "kaasplakken"))?.productName).toBe("Roomboter");
 });
 
 test("a grocery dragged into another Store is priced there, on the list", async () => {
   const second = "Second Shop";
 
-  await createShopStore(second, shop.url);
+  await createShopStore(stack, second, shop.url);
   // A name no other scenario on this list uses, so every locator below is
   // about one row and one grocery.
   await page.goto("/groceries");
   await addGroceryToShop("roomboter");
 
-  await expect(rowFor("roomboter").getByTestId("grocery-product")).toHaveText("Roomboter", {
+  await expect(rowFor(page, "roomboter").getByTestId("grocery-product")).toHaveText("Roomboter", {
     timeout: 60_000,
   });
 
@@ -270,7 +270,7 @@ test("a grocery dragged into another Store is priced there, on the list", async 
   });
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
-  await expect(rowFor("roomboter").getByTestId("grocery-product")).toHaveText("Bruin brood", {
+  await expect(rowFor(page, "roomboter").getByTestId("grocery-product")).toHaveText("Bruin brood", {
     timeout: 30_000,
   });
 
@@ -278,7 +278,7 @@ test("a grocery dragged into another Store is priced there, on the list", async 
   // what the Stores its groceries sit under know, and nothing about the Store
   // this one is about to be dragged into.
   await page.reload();
-  await expect(rowFor("roomboter").getByTestId("grocery-product")).toHaveText("Bruin brood", {
+  await expect(rowFor(page, "roomboter").getByTestId("grocery-product")).toHaveText("Bruin brood", {
     timeout: 30_000,
   });
 
@@ -286,11 +286,11 @@ test("a grocery dragged into another Store is priced there, on the list", async 
   // shopper opening anything to make it look.
   await dragGroceryToStore("roomboter", STORE_NAME);
 
-  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect
-    .poll(async () => readGroceryStore("roomboter"), { timeout: 30_000 })
+    .poll(async () => readGroceryStore(stack, "roomboter"), { timeout: 30_000 })
     .toBe(STORE_NAME);
-  await expect(rowFor("roomboter").getByTestId("grocery-product")).toHaveText("Roomboter", {
+  await expect(rowFor(page, "roomboter").getByTestId("grocery-product")).toHaveText("Roomboter", {
     timeout: 30_000,
   });
 });
@@ -301,7 +301,7 @@ test("700 g of a 500 g pack is two packs, on the row and at the heading", async 
   // known Pack Size: the queue links it on its own.
   await addGroceryToShop("700 g tarwebloem", "tarwebloem");
 
-  const row = rowFor("tarwebloem");
+  const row = rowFor(page, "tarwebloem");
 
   await expect(row.getByTestId("grocery-product")).toHaveText("Tarwebloem", { timeout: 60_000 });
   // The Line Cost first, the packs after: two 500 g packs at €1.15.
@@ -314,11 +314,11 @@ test("700 g of a 500 g pack is two packs, on the row and at the heading", async 
   // screen, adds up to the number in its heading.
   const section = row.locator("xpath=ancestor::*[@data-store-id]").first();
   const money = (text: string | null) =>
-    Number(text?.match(/\d+[.,]\d{2}/)?.[0].replace(",", ".") ?? 0);
+    Number(text?.match(/(?<!\d)\d+[.,]\d{2}/)?.[0].replace(",", ".") ?? 0);
 
   await expect(section.getByTestId("store-total")).toBeVisible();
   // The heading reads what is left and what it costs, in one line.
-  await expect(section.getByTestId("store-meta")).toContainText(/\d+ items · /);
+  await expect(section.getByTestId("store-meta")).toContainText(/(?<!\d)\d+ items · /);
   const heading = money(await section.getByTestId("store-total").textContent());
   const costs = await section.getByTestId("grocery-line-cost").allTextContents();
   const sum = costs.map(money).reduce((total, cost) => Math.round((total + cost) * 100) / 100, 0);
@@ -331,7 +331,7 @@ test("a product on Sale shows the struck price and the new one in a chip beside 
   await page.goto("/groceries");
   await addGroceryToShop("300 g geitenkaas plakken", "geitenkaas plakken");
 
-  const row = rowFor("geitenkaas plakken");
+  const row = rowFor(page, "geitenkaas plakken");
 
   await expect(row.getByTestId("grocery-product")).toContainText("Geitenkaas plakken", {
     timeout: 60_000,
@@ -361,7 +361,7 @@ test("a product on Sale corrected by hand keeps its Sale", async () => {
 
   // The row is the same Sale under a better name: two 150 g packs, the
   // regular Line Cost struck through, the shop's words still there.
-  const row = rowFor("geitenkaas plakken");
+  const row = rowFor(page, "geitenkaas plakken");
 
   await expect(row.getByTestId("grocery-product")).toHaveText("Geitenkaas plakken, 150 g", {
     timeout: 30_000,
@@ -394,7 +394,7 @@ test("what is sold loose is priced by the weight the line states", async () => {
   await page.goto("/groceries");
   await addGroceryToShop("700 g bananen los", "bananen los");
 
-  const row = rowFor("bananen los");
+  const row = rowFor(page, "bananen los");
 
   await expect(row.getByTestId("grocery-product")).toHaveText("Bananen los", { timeout: 60_000 });
   // 700 g of something priced per kilo at €1.89 is €1.32, and the row says
@@ -411,7 +411,7 @@ test("editing the purchase amount preserves the requirement and survives reload"
 
   await page.getByTestId("grocery-purchase-amount").fill("3");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(rowFor("tarwebloem").getByTestId("grocery-line-cost")).toContainText(
+  await expect(rowFor(page, "tarwebloem").getByTestId("grocery-line-cost")).toContainText(
     "€3.45 (3 × €1.15)"
   );
   // Wait for the persisted server event before reload: the optimistic number alone is insufficient.
@@ -423,8 +423,8 @@ test("editing the purchase amount preserves the requirement and survives reload"
     })
     .toBe(3);
   await page.reload();
-  await expect(rowFor("tarwebloem")).toContainText("700");
-  await expect(rowFor("tarwebloem").getByTestId("grocery-line-cost")).toContainText(
+  await expect(rowFor(page, "tarwebloem")).toContainText("700");
+  await expect(rowFor(page, "tarwebloem").getByTestId("grocery-line-cost")).toContainText(
     "€3.45 (3 × €1.15)"
   );
 
@@ -435,7 +435,7 @@ test("editing the purchase amount preserves the requirement and survives reload"
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(async () => (await readGroceryAmount("tarwebloem"))?.purchaseAmount).toBeNull();
   await page.reload();
-  await expect(rowFor("tarwebloem").getByTestId("grocery-line-cost")).toContainText(
+  await expect(rowFor(page, "tarwebloem").getByTestId("grocery-line-cost")).toContainText(
     "€2.30 (2 × €1.15)"
   );
 });
@@ -453,8 +453,8 @@ test("a purchase amount chosen during creation is saved with the grocery", async
   await page.getByRole("button", { name: "Close panel" }).click();
   await expect.poll(async () => (await readGroceryAmount("bakbloem"))?.purchaseAmount).toBe(4);
   await page.reload();
-  await expect(rowFor("bakbloem")).toContainText("200");
-  await expect(rowFor("bakbloem").getByTestId("grocery-line-cost")).toContainText(
+  await expect(rowFor(page, "bakbloem")).toContainText("200");
+  await expect(rowFor(page, "bakbloem").getByTestId("grocery-line-cost")).toContainText(
     "€4.60 (4 × €1.15)"
   );
 });
@@ -468,7 +468,7 @@ test("a linked product is unlinked from the panel, and the row is unpriced", asy
   await expect(page.getByTestId("grocery-product-field")).toHaveValue("");
   await expect(page.getByTestId("product-by-hand-price")).toHaveValue("");
   // Nothing is written until the panel's own Save.
-  expect((await readStoredLink("bakbloem"))?.productName).toBe("Tarwebloem");
+  expect((await readStoredLink(stack, "bakbloem"))?.productName).toBe("Tarwebloem");
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -477,13 +477,13 @@ test("a linked product is unlinked from the panel, and the row is unpriced", asy
   await expect
     .poll(
       async () => {
-        const link = await readStoredLink("bakbloem");
+        const link = await readStoredLink(stack, "bakbloem");
 
         return link ? (link.productName ?? "miss") : "gone";
       },
       { timeout: 30_000 }
     )
     .toBe("miss");
-  await expect(rowFor("bakbloem").getByTestId("grocery-price")).toBeHidden();
-  await expect(rowFor("bakbloem").getByTestId("grocery-price-pending")).toBeHidden();
+  await expect(rowFor(page, "bakbloem").getByTestId("grocery-price")).toBeHidden();
+  await expect(rowFor(page, "bakbloem").getByTestId("grocery-price-pending")).toBeHidden();
 });

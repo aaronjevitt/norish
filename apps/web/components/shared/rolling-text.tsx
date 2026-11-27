@@ -1,9 +1,12 @@
 "use client";
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion";
+import { AnimatePresence, motion } from "motion/react";
+
+import { toSlots } from "@norish/shared/lib/rolling-slots";
 
 /** The roll, slow enough to read as one thing moving rather than as a flicker. */
-export const ROLL_TRANSITION = { duration: 0.42, ease: [0.22, 0.61, 0.36, 1] } as const;
+const ROLL_TRANSITION = { duration: 0.42, ease: [0.22, 0.61, 0.36, 1] } as const;
 
 type RollingTextProps = {
   /** The rendered value. A change to it is what rolls the slots. */
@@ -48,17 +51,9 @@ type RollingTextProps = {
   className?: string;
 };
 
-/**
- * The value as slots, padded to `slots` with empty ones on the side it grows
- * from — the end for a word, the start for a number.
- */
-export function toSlots(value: string, slots: number | undefined, keyFrom: "left" | "right") {
-  const characters = [...value];
-  const padding = Math.max(0, (slots ?? characters.length) - characters.length);
-  const blanks = Array.from({ length: padding }, () => " ");
-
-  return keyFrom === "right" ? [...blanks, ...characters] : [...characters, ...blanks];
-}
+/** Joining scripts (Arabic and its forms, Syriac, Thaana, N'Ko, Mongolian, Indic): split into
+ * one slot per character, each letter would show in its isolated form. */
+const JOINING_SCRIPT = /[\u0600-\u08FF\u0900-\u0DFF\u1800-\u18AF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 /**
  * Text whose characters roll rather than repaint, the way an odometer does.
@@ -81,10 +76,32 @@ export function RollingText({
   srValue,
   className = "",
 }: RollingTextProps) {
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = usePrefersReducedMotion();
 
   if (prefersReducedMotion) {
     return <span className={className}>{value}</span>;
+  }
+
+  // A joining script rolls as one whole slot, so its letters keep their shapes.
+  if (JOINING_SCRIPT.test(value)) {
+    return (
+      <span className={`relative inline-flex overflow-hidden ${className}`}>
+        {srValue && <span className="sr-only">{srValue}</span>}
+        <AnimatePresence initial={false} mode="popLayout">
+          <motion.span
+            key={value}
+            animate={{ y: "0%" }}
+            aria-hidden={Boolean(srValue) || undefined}
+            className="whitespace-pre"
+            exit={{ y: isRising ? "-100%" : "100%" }}
+            initial={{ y: isRising ? "100%" : "-100%" }}
+            transition={ROLL_TRANSITION}
+          >
+            {value}
+          </motion.span>
+        </AnimatePresence>
+      </span>
+    );
   }
 
   const characters = toSlots(value, slots, keyFrom);
@@ -93,12 +110,17 @@ export function RollingText({
   const isSplit = [...value].length > 1;
   const hideSlots = Boolean(srValue) && isSplit;
 
+  // An RTL page lays flex slots out right to left ("25" reads "52"); what reaches here is a
+  // number or an LTR word, so the row keeps its own direction.
   return (
-    <span className={`inline-flex ${className}`}>
+    <span className={`inline-flex ${className}`} dir="ltr">
       {hideSlots && <span className="sr-only">{srValue}</span>}
 
       {characters.map((character, index) => (
         <span
+          // A slot is its place in the row, counted from the side the value grows on,
+          // so a changing character rolls in place rather than the row re-mounting.
+          // eslint-disable-next-line @eslint-react/no-array-index-key
           key={keyFrom === "right" ? characters.length - index : index}
           aria-hidden={hideSlots || undefined}
           className="relative inline-flex overflow-hidden"

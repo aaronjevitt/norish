@@ -308,7 +308,10 @@ build_app() {
   msg_info "Setting up Python ${py_ver} environment for the recipe parser"
   export UV_PYTHON_INSTALL_DIR="$PY_DIR" UV_LINK_MODE=copy
   run_logged uv python install "$py_ver"
-  ( cd "$tree" && UV_PYTHON_DOWNLOADS=never run_logged uv sync --project apps/parser-api --locked --python "$py_ver" )
+  # Since 0.27 yt-dlp is a dependency group of the parser's venv (the image runs it from there).
+  local groups=()
+  grep -qE '^yt-dlp *=' "$tree/apps/parser-api/pyproject.toml" 2>/dev/null && groups=(--group yt-dlp)
+  ( cd "$tree" && UV_PYTHON_DOWNLOADS=never run_logged uv sync --project apps/parser-api --locked --python "$py_ver" "${groups[@]}" )
   msg_ok "Parser environment ready"
 
   msg_info "Building ${APP} (Next.js + server bundle — 5-15 min, be patient)"
@@ -316,7 +319,9 @@ build_app() {
       TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 \
       DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" \
       NODE_OPTIONS="--max-old-space-size=3072" && run_logged pnpm run build )
-  [[ -f "$tree/dist-server/index.mjs" ]] || die "Build finished but dist-server/index.mjs is missing"
+  # Up to 0.26 the server was bundled into dist-server/; since 0.27 it runs from apps/web.
+  [[ -f "$tree/dist-server/index.mjs" || -f "$tree/apps/web/.next/BUILD_ID" ]] \
+    || die "Build finished but produced no server (no dist-server/index.mjs or apps/web/.next/BUILD_ID)"
   rm -rf "$tree/apps/web/.next/cache" "$tree/apps/web/.next/trace"
   msg_ok "Built ${APP}"
 }
@@ -333,8 +338,18 @@ write_version_env() {
 }
 
 install_ytdlp() {
-  # Norish can manage yt-dlp itself (Admin -> video parsing); seed the version
-  # this release expects so video imports work from the start.
+  mkdir -p "$DATA_DIR/bin"
+  # Since 0.27 the parser venv carries yt-dlp. Not a symlink to the venv's own
+  # launcher: that hard-codes the build path (${APP_DIR}.new), which is renamed.
+  if [[ -d "${APP_DIR}/apps/parser-api/.venv/lib" ]] \
+     && compgen -G "${APP_DIR}/apps/parser-api/.venv/lib/python3*/site-packages/yt_dlp" >/dev/null; then
+    rm -f "$DATA_DIR/bin/yt-dlp"
+    printf '#!/bin/sh\nexec %s -m yt_dlp "$@"\n' "${APP_DIR}/apps/parser-api/.venv/bin/python" > "$DATA_DIR/bin/yt-dlp"
+    chmod 755 "$DATA_DIR/bin/yt-dlp"; chown "$SVC_USER:$SVC_USER" "$DATA_DIR/bin/yt-dlp"
+    return 0
+  fi
+  # Older releases: Norish can manage yt-dlp itself (Admin -> video parsing);
+  # seed the version this release expects so video imports work from the start.
   local ver bin arch
   ver="$(sed -nE 's/^ARG YT_DLP_VERSION=(.*)$/\1/p' "${APP_DIR}/docker/Dockerfile" | head -1)"
   [[ -n "$ver" ]] || return 0
@@ -459,6 +474,17 @@ EOF
 }
 
 write_service() {
+  # Up to 0.26: one bundled file run from the repo root. Since 0.27: upstream's
+  # own start command (node --import tsx server/index.ts) from apps/web, with the
+  # image's memory flags. Chosen by what the tree holds, so a rollback still starts.
+  local workdir exec_start
+  if [[ -f "${APP_DIR}/dist-server/index.mjs" ]]; then
+    workdir="${APP_DIR}"
+    exec_start="/usr/bin/node ${APP_DIR}/dist-server/index.mjs"
+  else
+    workdir="${APP_DIR}/apps/web"
+    exec_start="/usr/bin/node --max-semi-space-size=4 --optimize-for-size --import tsx ${APP_DIR}/apps/web/server/index.ts"
+  fi
   cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
 [Unit]
 Description=${APP} recipe app
@@ -470,11 +496,10 @@ Requires=postgresql.service redis-server.service
 Type=simple
 User=${SVC_USER}
 Group=${SVC_USER}
-# Repo root: migrations, the parser venv and apps/web are found relative to it.
-WorkingDirectory=${APP_DIR}
+WorkingDirectory=${workdir}
 EnvironmentFile=${ENV_FILE}
 EnvironmentFile=-${VERSION_ENV}
-ExecStart=/usr/bin/node ${APP_DIR}/dist-server/index.mjs
+ExecStart=${exec_start}
 # 'always': the Admin page's "restart server" just exits and expects this.
 Restart=always
 RestartSec=5
@@ -669,6 +694,19 @@ ct_update() {
   fi
   msg_info "Updating ${APP}: ${current} -> ${target} (${REPO})"
   fetch_source "$target"
+  # The release may change how it is built. Its own copy of this script knows
+  # how: install that one and run the update again with it (once).
+  local shipped="${APP_DIR}.new/deploy/${NSAPP}-lxc.sh"
+  if [[ -z "${NORISH_LXC_REEXEC:-}" && -f "$shipped" ]] && ! cmp -s "$shipped" "$SELF_INSTALL_PATH" \
+     && bash -n "$shipped"; then
+    msg_info "This release ships a newer ${NSAPP}-lxc.sh; continuing the update with it"
+    install -m 755 "$shipped" "$SELF_INSTALL_PATH"
+    local again=(--update-only)
+    [[ "$FORCE" == "1" ]] && again+=(--force)
+    [[ -n "$REF" ]] && again+=(--ref "$REF")
+    [[ -n "$REPO_ARG" ]] && again+=(--repo "$REPO_ARG")
+    exec env NORISH_LXC_REEXEC=1 bash "$SELF_INSTALL_PATH" "${again[@]}"
+  fi
   install_base "$(node_major_for "${APP_DIR}.new")"
   build_app                                   # the running app is untouched until here
 

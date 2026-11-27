@@ -19,6 +19,7 @@ import type { User } from "@norish/shared/contracts";
 import { getVerifiedSession } from "@norish/auth/session";
 import { SERVER_CONFIG } from "@norish/config/env-config-server";
 import { trpcLogger } from "@norish/shared-server/logger";
+import { addBasePath } from "@norish/shared/lib/base-path";
 
 import {
   registerConnection,
@@ -34,6 +35,9 @@ export const WS_CLOSE_SERVICE_RESTART = 1012;
 
 /** How long a client gets to answer the 1012 close frame before its socket is dropped. */
 const CLOSE_GRACE_MS = 2_000;
+
+/** The socket path, under the base path. */
+const TRPC_WS_PATH = addBasePath("/trpc");
 
 // ws exports differ between ESM (named exports) and CJS (default export with Server)
 const wsInterop = wsModule as unknown as {
@@ -66,22 +70,19 @@ let trpcHandler = globalForWs.trpcHandler ?? null;
 let trpcUpgrade = globalForWs.trpcUpgrade ?? null;
 let stopConnectionInvalidation = globalForWs.stopConnectionInvalidation ?? null;
 
+// A custom scheme, `file:` or `data:` has the opaque origin "null", which never names this instance.
 function originOf(url: string): string | null {
   try {
-    return new URL(url).origin;
+    const { origin } = new URL(url);
+
+    return origin === "null" ? null : origin;
   } catch {
     return null;
   }
 }
 
-/**
- * Whether a browser's `Origin` may ride its session cookie onto the socket.
- *
- * An absent header is accepted (native clients, `curl`). A present one must be
- * the origin of `AUTH_URL`, an entry of `TRUSTED_ORIGINS`, or the request's own
- * host under either scheme — a TLS-terminating proxy makes the socket `http`
- * while the browser saw `https`, and a page on the same host is this instance.
- */
+// No Origin (native, curl) is trusted, "null" never; otherwise AUTH_URL, TRUSTED_ORIGINS or the
+// request's own host under either scheme, since a TLS-terminating proxy makes the socket http.
 export function isTrustedWebSocketOrigin(
   origin: string | undefined,
   requestHost: string | undefined
@@ -154,7 +155,7 @@ export function initTrpcWebSocket(server: Server) {
     trpcLogger.trace({ pathname: url.pathname, host }, "WebSocket upgrade request");
 
     // Only handle /trpc WebSocket path
-    if (url.pathname !== "/trpc") {
+    if (url.pathname !== TRPC_WS_PATH) {
       // In development, let Next.js HMR handle other WebSocket paths
       // In production, reject unknown WebSocket upgrades to prevent socket leaks
       if (SERVER_CONFIG.NODE_ENV !== "development") {
@@ -253,7 +254,7 @@ export function initTrpcWebSocket(server: Server) {
     trpcLogger.error({ err }, "Failed to start invalidation listener");
   }
 
-  trpcLogger.info("WebSocket server started at /trpc");
+  trpcLogger.info(`WebSocket server started at ${TRPC_WS_PATH}`);
 }
 
 /**

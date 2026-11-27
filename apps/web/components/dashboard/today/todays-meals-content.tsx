@@ -1,19 +1,22 @@
 "use client";
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useCalendarContext } from "@/app/(app)/calendar/context";
 import MiniRecipes from "@/components/Panel/consumers/mini-recipes";
+import { useReaderToday } from "@/components/reader-today";
 import TodaysMealsSkeleton from "@/components/skeleton/todays-meals-skeleton";
 import { ScrollShadow } from "@heroui/react";
 import { useLocale, useTranslations } from "next-intl";
 
 import type { Slot } from "@norish/shared/contracts";
 import type { TodaySectionVisibility } from "@norish/shared/contracts/zod/device-preferences";
-import { dateKey } from "@norish/shared/lib/helpers";
+import { useTodaysMeals } from "@norish/shared-react/calendar";
+import {
+  firstSlotFrom,
+  nextMealSlot,
+  slotTranslationKeys,
+} from "@norish/shared-react/calendar/todays-meals";
 
 import TodayMealSlotCard from "./today-meal-slot-card";
-import { slotTranslationKeys, TODAY_MEAL_SLOTS } from "./todays-meals-constants";
-import { firstSlotFrom, groupTodayItemsBySlot, nextMealSlot } from "./todays-meals-helpers";
 
 type TodaysMealsContentProps = {
   visibility: TodaySectionVisibility;
@@ -23,9 +26,8 @@ export default function TodaysMealsContent({ visibility }: TodaysMealsContentPro
   const locale = useLocale();
   const tCalendar = useTranslations("calendar");
   const tSlots = useTranslations("common.slots");
-  const todayKey = useMemo(() => dateKey(new Date()), []);
-  const todayDate = useMemo(() => new Date(`${todayKey}T00:00:00`), [todayKey]);
-  const { plannedItemsByDate, isLoading } = useCalendarContext();
+  const todayKey = useReaderToday();
+  const { todayDate, itemsBySlot, visibleSlots, isLoading } = useTodaysMeals(todayKey, visibility);
   const [planningSlot, setPlanningSlot] = useState<Slot | undefined>(undefined);
   const [planningOpen, setPlanningOpen] = useState(false);
 
@@ -38,16 +40,6 @@ export default function TodaysMealsContent({ visibility }: TodaysMealsContentPro
       }).format(todayDate),
     [locale, todayDate]
   );
-
-  const itemsBySlot = useMemo(
-    () => groupTodayItemsBySlot(plannedItemsByDate[todayKey] ?? []),
-    [plannedItemsByDate, todayKey]
-  );
-
-  const visibleSlots =
-    visibility === "planned"
-      ? TODAY_MEAL_SLOTS.filter((slot) => itemsBySlot[slot].length > 0)
-      : TODAY_MEAL_SLOTS;
 
   // A phone shows two and a half slots, so the row opens on the next meal
   // rather than always on breakfast. Once, when the day's plan has loaded.
@@ -75,7 +67,8 @@ export default function TodaysMealsContent({ visibility }: TodaysMealsContentPro
     setPlanningOpen(true);
   };
 
-  if (!isLoading && visibleSlots.length === 0) return null;
+  // Planned-only can hide the whole row, so it shows nothing until the plan says.
+  if (visibleSlots.length === 0) return null;
 
   return (
     <section aria-labelledby="today-meals-heading" className="flex shrink-0 flex-col gap-4">

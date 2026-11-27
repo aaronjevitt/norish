@@ -2,13 +2,13 @@
  * Recipe Import Worker
  *
  * Processes recipe import jobs from the queue.
- * Uses lazy worker pattern - starts on-demand and pauses when idle.
  */
 
 import type { Job } from "bullmq";
 
 import type { RecipeImportJobData } from "@norish/queue/contracts/job-types";
 import { dashboardRecipe, recipeExistsByUrlForPolicy } from "@norish/db";
+import { listCategoryNamesForViewer } from "@norish/db/repositories/categories";
 import { getDecryptedTokensByUserId } from "@norish/db/repositories/site-auth-tokens";
 import { requireQueueApiHandler } from "@norish/queue/api-handlers";
 import { getRecipePermissionPolicy } from "@norish/shared-server/config/server-config-loader";
@@ -17,21 +17,32 @@ import { createLogger } from "@norish/shared-server/logger";
 import { withDishColor } from "@norish/shared-server/media/dish-color";
 import { deleteRecipeImagesDir } from "@norish/shared-server/media/storage";
 import { recipes } from "@norish/shared-server/realtime/recipes";
+import {
+  NOT_A_RECIPE_REASON,
+  PRIVATE_ADDRESS_REASON,
+} from "@norish/shared/contracts/realtime/recipes";
 import { ErrorWithDetail } from "@norish/shared/lib/error-extensions";
 import { credentialSetsForUrl, rotateCredentialSet } from "@norish/shared/lib/site-auth-tokens";
+import { withTimeout } from "@norish/shared/lib/with-timeout";
 
-import { defineLazyWorker, QUEUE_NAMES, RECIPE_IMPORT_PROCESSING_TIMEOUT_MS } from "../config";
+import { RECIPE_IMPORT_PROCESSING_TIMEOUT_MS } from "../config";
+import {
+  createWorker,
+  isFinalFailure,
+  isUnrecoverableAIFailure,
+  unrecoverable,
+} from "../create-worker";
 import { announceUsableRecipe } from "../enrichment/announce";
-import { withTimeout } from "../helpers";
 import { completeStep, reportStep } from "../job-steps";
+import { QUEUE_NAMES } from "../queue-names";
 
 const log = createLogger("worker:recipe-import");
 
 /**
  * Process a single recipe import job.
- * Called by the worker for each job.
+ * Resolves to the recipe the import ended on, an existing one for a known URL.
  */
-async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
+async function processImportJob(job: Job<RecipeImportJobData>): Promise<string> {
   const parseRecipeFromUrl = requireQueueApiHandler("parseRecipeFromUrl");
   const { url, recipeId, userId, householdKey, householdUserIds } = job.data;
 
@@ -75,12 +86,13 @@ async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
       );
     }
 
-    return;
+    return existingCheck.existingRecipeId;
   }
 
   // No allergy list is fetched here: extraction reads the source, and allergy
   // detection runs afterwards as its own enrichment kind.
 
+  const householdCategories = await listCategoryNamesForViewer({ userId, householdUserIds });
   // One site login per import, and the job records which: an import that dies
   // on an expired or rate-limited account has to be able to name it.
   const sets = credentialSetsForUrl(await getDecryptedTokensByUserId(userId), url);
@@ -94,7 +106,12 @@ async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
       : undefined
   );
   const parseResult = await withTimeout(
-    () => parseRecipeFromUrl(url, recipeId, job.data.forceAI, credentials?.tokens),
+    () =>
+      parseRecipeFromUrl(url, recipeId, {
+        forceAI: job.data.forceAI,
+        tokens: credentials?.tokens,
+        householdCategories,
+      }),
     RECIPE_IMPORT_PROCESSING_TIMEOUT_MS,
     "Recipe import parsing"
   ).catch(async (error: unknown) => {
@@ -102,8 +119,15 @@ async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
     // and a summary of the page) leaves it on the parsing step, so the job
     // monitor shows why.
     if (error instanceof ErrorWithDetail) await completeStep(job, error.detail);
+    // A Decision Model verdict or a refused private address would only repeat on a refetch.
+    if (
+      error instanceof Error &&
+      (error.message === NOT_A_RECIPE_REASON || error.message === PRIVATE_ADDRESS_REASON)
+    ) {
+      throw unrecoverable(error);
+    }
 
-    throw error;
+    throw isUnrecoverableAIFailure(error) ? unrecoverable(error) : error;
   });
 
   log.debug({ parseResult }, "Recipe parse result");
@@ -111,7 +135,13 @@ async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
     throw new Error("Failed to parse recipe from URL");
   }
 
-  await completeStep(job, { usedAI: parseResult.usedAI, ...parseResult.parserDiagnostics });
+  const incomplete = parseResult.incomplete ? { incomplete: true } : {};
+
+  await completeStep(job, {
+    usedAI: parseResult.usedAI,
+    ...incomplete,
+    ...parseResult.parserDiagnostics,
+  });
 
   await reportStep(job, "saving");
   // The Dish Colour is taken from the image the import just stored.
@@ -143,12 +173,15 @@ async function processImportJob(job: Job<RecipeImportJobData>): Promise<void> {
         recipe: dashboardDto,
         pendingRecipeId: recipeId,
         toast: "imported",
+        ...incomplete,
       },
       { viewPolicy: viewPolicy, ...ctx }
     );
   }
 
   await announceUsableRecipe(created, { userId, householdKey, householdUserIds });
+
+  return createdId;
 }
 
 /**
@@ -162,25 +195,11 @@ async function handleJobFailed(
   if (!job) return;
 
   const { url, recipeId, userId, householdKey } = job.data;
-  const maxAttempts = job.opts.attempts ?? 3;
-  const isFinalFailure = job.attemptsMade >= maxAttempts;
-
-  log.error(
-    {
-      jobId: job.id,
-      url,
-      recipeId,
-      attempt: job.attemptsMade,
-      maxAttempts,
-      isFinalFailure,
-      error: error.message,
-    },
-    "Recipe import job failed"
-  );
+  const isFinal = isFinalFailure(job, error);
 
   await deleteRecipeImagesDir(recipeId);
 
-  if (isFinalFailure) {
+  if (isFinal) {
     // Emit failed event to remove skeleton
     const policy = await getRecipePermissionPolicy();
     const ctx = { userId, householdKey };
@@ -197,10 +216,6 @@ async function handleJobFailed(
   }
 }
 
-/**
- * Start the recipe import worker (lazy - starts on demand).
- * Call during server startup.
- */
 // Exported for tests, like the other import workers' processors.
 export const processRecipeImportJob = (job: Job<RecipeImportJobData>) =>
   withTimeout(
@@ -209,11 +224,6 @@ export const processRecipeImportJob = (job: Job<RecipeImportJobData>) =>
     "Recipe import job"
   );
 
-const recipeImportWorker = defineLazyWorker(
-  QUEUE_NAMES.RECIPE_IMPORT,
-  processRecipeImportJob,
-  handleJobFailed
-);
-
-export const startRecipeImportWorker = recipeImportWorker.start;
-export const stopRecipeImportWorker = recipeImportWorker.stop;
+export function startRecipeImportWorker(): void {
+  createWorker(QUEUE_NAMES.RECIPE_IMPORT, processRecipeImportJob, { onFailed: handleJobFailed });
+}

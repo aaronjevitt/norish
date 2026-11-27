@@ -5,7 +5,7 @@ import "@testing-library/jest-dom";
 
 import SmartMarkdownRenderer from "@/components/shared/smart-markdown-renderer";
 
-vi.mock("@/components/recipe/timer-chip", () => ({
+vi.mock("@/components/timer-chip", () => ({
   TimerChip: ({ originalText }: { originalText: string }) => <span>timer:{originalText}</span>,
 }));
 
@@ -41,6 +41,16 @@ describe("SmartMarkdownRenderer", () => {
       "href",
       "/recipes/recipe-123"
     );
+  });
+
+  it("links the recipe a reference names, with a stray [ before it kept as text", () => {
+    render(<SmartMarkdownRenderer text="Serve with [a [Sauce](id:recipe-123)." />);
+
+    expect(screen.getByRole("link", { name: "Sauce" })).toHaveAttribute(
+      "href",
+      "/recipes/recipe-123"
+    );
+    expect(screen.getByText(/Serve with \[a/)).toBeInTheDocument();
   });
 
   it("still renders timers beside literal legacy tokens", () => {

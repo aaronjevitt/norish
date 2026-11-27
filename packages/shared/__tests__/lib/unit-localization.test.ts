@@ -13,6 +13,7 @@ import type { UnitsMap } from "@norish/config/zod/server-config";
 import defaultUnits from "@norish/config/units.default.json";
 import { parseIngredientWithDefaults } from "@norish/shared/lib/helpers";
 import {
+  createUnitFormatter,
   flattenForLibrary,
   foldUnitWord,
   formatUnit,
@@ -84,6 +85,15 @@ describe("every word of the default units map names one unit", () => {
 
     expect(normalizeUnit(parsed?.unitOfMeasure ?? "", storedMap)).toBe(unitId);
     expect(parsed?.description).toBe(description);
+  });
+});
+
+describe("foldUnitWord", () => {
+  it("drops the trailing dots and folds the case, except T and t", () => {
+    expect(foldUnitWord(" Tbsp.. ")).toBe("tbsp");
+    expect(foldUnitWord("fl.  oz.")).toBe("fl. oz");
+    expect(foldUnitWord("T.")).toBe("T");
+    expect(foldUnitWord("...")).toBe("");
   });
 });
 
@@ -173,7 +183,6 @@ describe("Unit Localization", () => {
         // Spanish stood here until it became a language the vocabulary knows
         // (#504); the fallback is for languages Norish is not translated into.
         expect(formatUnit("tablespoon", "ja", unitsConfig)).toBe("tbsp");
-        expect(formatUnit("tablespoon", "sv", unitsConfig)).toBe("tbsp");
       });
 
       it("returns unitId for unknown units", () => {
@@ -238,6 +247,27 @@ describe("Unit Localization", () => {
     });
   });
 
+  describe("Swedish units", () => {
+    it("uses Swedish abbreviations and plural forms", () => {
+      expect(formatUnit("teaspoon", "sv", unitsConfig, 1)).toBe("tsk");
+      expect(formatUnit("tablespoon", "sv", unitsConfig, 2)).toBe("matskedar");
+      expect(formatUnit("gram", "sv", unitsConfig, 500)).toBe("gram");
+    });
+
+    it.each([
+      ["2 tsk salt", 2, "teaspoon", "salt"],
+      ["2 matskedar olja", 2, "tablespoon", "olja"],
+      ["2 dl mjöl", 2, "deciliter", "mjöl"],
+      ["3 klyftor vitlök", 3, "clove", "vitlök"],
+    ])("parses %s", (line, quantity, unitId, description) => {
+      const parsed = parseIngredientWithDefaults(line, unitsConfig)[0];
+
+      expect(parsed.quantity).toBe(quantity);
+      expect(parsed.unitOfMeasureID).toBe(unitId);
+      expect(parsed.description).toBe(description);
+    });
+  });
+
   describe("flattenForLibrary - prepare config for parser", () => {
     it("flattens locale-aware config to simple format", () => {
       const flattened = flattenForLibrary(unitsConfig);
@@ -262,5 +292,77 @@ describe("Unit Localization", () => {
 
       expect(Array.isArray(flattened.gram.alternates)).toBe(true);
     });
+  });
+
+  describe("formatUnit abbreviated", () => {
+    const units = defaultUnits as UnitsMap;
+
+    it("keeps an abbreviation at any amount", () => {
+      expect(formatUnit("gram", "en", units, 500, "abbreviated")).toBe("g");
+      expect(formatUnit("milliliter", "en", units, 250, "abbreviated")).toBe("ml");
+      expect(formatUnit("tablespoon", "en", units, 2, "abbreviated")).toBe("tbsp");
+      expect(formatUnit("heaping_tablespoon", "en", units, 2, "abbreviated")).toBe("heaping tbsp");
+      expect(formatUnit("tablespoon", "nl", units, 2, "abbreviated")).toBe("el");
+    });
+
+    it("still pluralises a unit whose short form is a word", () => {
+      expect(formatUnit("cup", "en", units, 2, "abbreviated")).toBe("cups");
+      expect(formatUnit("leaf", "en", units, 3, "abbreviated")).toBe("leaves");
+      expect(formatUnit("clove", "nl", units, 3, "abbreviated")).toBe("tenen");
+    });
+
+    it("writes units out by default", () => {
+      expect(formatUnit("gram", "en", units, 500)).toBe("grams");
+    });
+  });
+});
+
+describe("createUnitFormatter", () => {
+  const { formatAmountUnit, formatUnitOnly } = createUnitFormatter({
+    locale: "en",
+    units: unitsConfig,
+  });
+
+  it("joins an amount to a short unit and spaces it from a longer one", () => {
+    const abbreviated = createUnitFormatter({
+      locale: "en",
+      units: unitsConfig,
+      unitStyle: "abbreviated",
+    });
+
+    expect(abbreviated.formatAmountUnit(500, "gram")).toBe("500g");
+    expect(abbreviated.formatAmountUnit(1.25, "tablespoon")).toBe("1.3 tbsp");
+    expect(formatAmountUnit(500, "gram")).toBe("500 grams");
+  });
+
+  it("keeps the space before a short unit when spaced", () => {
+    const abbreviated = createUnitFormatter({
+      locale: "en",
+      units: unitsConfig,
+      unitStyle: "abbreviated",
+    });
+
+    expect(abbreviated.formatSpacedAmountUnit(500, "gram")).toBe("500 g");
+    expect(abbreviated.formatSpacedAmountUnit(3, null)).toBe("3\u00D7");
+    expect(abbreviated.formatSpacedAmountUnit(null, "gram")).toBe("g");
+  });
+
+  it("reads a unitless amount as a count, and shows a unit with no amount alone", () => {
+    expect(formatAmountUnit(3, null)).toBe("3\u00D7");
+    expect(formatAmountUnit(0, null)).toBe("0\u00D7");
+    expect(formatAmountUnit(null, null)).toBe("");
+    expect(formatAmountUnit(null, "cup")).toBe("cup");
+  });
+
+  it("formats a unit alone, in the reader's style", () => {
+    expect(formatUnitOnly(null)).toBe("");
+    expect(formatUnitOnly("tablespoon", 2)).toBe("tablespoons");
+    expect(
+      createUnitFormatter({
+        locale: "en",
+        units: unitsConfig,
+        unitStyle: "abbreviated",
+      }).formatUnitOnly("tablespoon", 2)
+    ).toBe("tbsp");
   });
 });

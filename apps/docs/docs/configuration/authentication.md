@@ -6,27 +6,36 @@ description: Sign in with a password, OIDC, GitHub or Google.
 
 # Authentication
 
-Norish supports email and password, OIDC, GitHub and Google sign-in. Set up one
-provider with environment variables for the first sign-in, then manage the rest
-under **Settings => Admin**.
-
-The first user to sign in becomes the server owner and admin, and registration
-turns off.
+Configure a sign-in method before the first sign-in. Then manage providers in
+admin settings. The first account owns the server. Registration is closed after the initial sign up.
 
 ## Callback URLs
 
-When you register an OAuth or OIDC application, use these callback URLs with
-your `AUTH_URL` as the host:
+Register the callback URL for your provider. Replace the example address
+with your public `AUTH_URL`.
 
-| Provider | Callback URL                                                      |
-| -------- | ----------------------------------------------------------------- |
-| OIDC     | `https://example.norish-domain.com/api/auth/oauth2/callback/oidc` |
-| GitHub   | `https://example.norish-domain.com/api/auth/callback/github`      |
-| Google   | `https://example.norish-domain.com/api/auth/callback/google`      |
+| Provider | Callback URL                                                 |
+| -------- | ------------------------------------------------------------ |
+| OIDC     | `https://example.norish-domain.com/api/auth/callback/oidc`   |
+| GitHub   | `https://example.norish-domain.com/api/auth/callback/github` |
+| Google   | `https://example.norish-domain.com/api/auth/callback/google` |
+
+## Linking accounts
+
+In account settings, open **Sign-in methods** and select **Connect** to link
+a provider. The email addresses may differ.
+
+![The Sign-in methods card in user settings](/img/screenshots/settings-sign-in-methods.png)
+
+- You can't disconnect your last sign-in method.
+- **Change password** signs out your other devices by default.
+
+![The Change password dialog](/img/screenshots/settings-change-password.png)
 
 ## Password
 
-Email and password sign-in is on when no other provider is set up.
+Set `PASSWORD_AUTH_ENABLED` to override the admin setting on startup. Norish
+enables password sign-in if no other method is available.
 
 | Variable                | Description                     | Default |
 | ----------------------- | ------------------------------- | ------- |
@@ -34,7 +43,8 @@ Email and password sign-in is on when no other provider is set up.
 
 ## OIDC
 
-Works with any OpenID Connect provider, like Authentik, Pocket ID or Keycloak.
+Use an OpenID Connect provider such as Authentik, Pocket ID or Keycloak. Set it
+to sign ID tokens with an RS or ES key.
 
 ```yaml title="docker-compose.yml (environment)"
 OIDC_NAME: NoraId
@@ -68,8 +78,7 @@ automatically.
 ## GitHub
 
 [Register a new OAuth app on GitHub](https://github.com/settings/applications/new)
-under **Settings => Developer settings => OAuth Apps**, with the GitHub callback
-URL above.
+under **OAuth Apps** in GitHub developer settings. Use the GitHub callback URL above.
 
 | Variable               | Description                | Default |
 | ---------------------- | -------------------------- | ------- |
@@ -80,15 +89,10 @@ URL above.
 
 In the Google Cloud console, open
 [Credentials](https://console.cloud.google.com/apis/credentials), choose
-**Create credentials => OAuth client ID** of type **Web application**, and use
-the Google callback URL above.
+**Create credentials**, then **OAuth client ID**. Pick **Web application**
+and use the Google callback URL above.
 
 | Variable               | Description                | Default |
 | ---------------------- | -------------------------- | ------- |
 | `GOOGLE_CLIENT_ID`     | Google OAuth client id     | (empty) |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | (empty) |
-
-:::info Public URL
-OAuth callbacks need `AUTH_URL` set to your public URL, see
-[Server & runtime](./server-runtime.md).
-:::

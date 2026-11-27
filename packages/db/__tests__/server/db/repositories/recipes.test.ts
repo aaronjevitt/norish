@@ -6,15 +6,21 @@
  * for Issue #255: Editing Recipe Discards AI Import Unit Conversion
  */
 
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { deleteRecipesByIds } from "@norish/db/repositories/recipes";
+import { recipes as recipesTable } from "@norish/db/schema";
 
 import {
   createTestIngredient,
   createTestRecipe,
   createTestRecipeIngredients,
   createTestRecipeStep,
+  createTestUser,
   getRecipeIngredients,
   getRecipeSteps,
+  getTestDb,
 } from "../../../helpers/db-test-helpers";
 import {
   addStepsAndIngredientsToRecipeByInput,
@@ -603,5 +609,94 @@ describe("Recipe Repository - updateRecipeWithRefs", () => {
       expect(createdSteps.map((step) => Number(step.order)).sort()).toEqual([0, 1]);
       expect(createdSteps.every((step) => step.step === "Stir well")).toBe(true);
     });
+  });
+});
+
+describe("Recipe Repository - createRecipeWithRefs replayed", () => {
+  let userId: string;
+  const testBase = new RepositoryTestBase("test_recipes_create_replay");
+  const recipe = { name: "Leek soup", systemUsed: "metric" as const };
+
+  beforeAll(async () => {
+    await testBase.setup();
+  });
+
+  beforeEach(async () => {
+    const [user] = await testBase.beforeEachTest();
+
+    userId = user.id;
+  });
+
+  afterAll(async () => {
+    await testBase.teardown();
+  });
+
+  it("answers a repeated id from the same owner with the stored recipe", async () => {
+    const recipeId = crypto.randomUUID();
+
+    expect(await createRecipeWithRefs(recipeId, userId, recipe)).toEqual({
+      status: "inserted",
+      recipeId,
+    });
+    expect(await createRecipeWithRefs(recipeId, userId, recipe)).toEqual({
+      status: "existing",
+      recipeId,
+    });
+    expect(
+      await getTestDb().select().from(recipesTable).where(eq(recipesTable.id, recipeId))
+    ).toHaveLength(1);
+  });
+
+  it("refuses an id another owner's recipe holds", async () => {
+    const recipeId = crypto.randomUUID();
+    const other = await createTestUser();
+
+    await createRecipeWithRefs(recipeId, other.id, recipe);
+
+    await expect(createRecipeWithRefs(recipeId, userId, recipe)).rejects.toThrow();
+  });
+});
+
+describe("Recipe Repository - deleteRecipesByIds", () => {
+  let userId: string;
+  const testBase = new RepositoryTestBase("test_recipes_bulk_delete");
+
+  beforeAll(async () => {
+    await testBase.setup();
+  });
+
+  beforeEach(async () => {
+    const [user] = await testBase.beforeEachTest();
+
+    userId = user.id;
+  });
+
+  afterAll(async () => {
+    await testBase.teardown();
+  });
+
+  it("deletes what matches its version, keeps what was edited, and counts the missing as deleted", async () => {
+    const unchanged = await createTestRecipe(userId);
+    const edited = await createTestRecipe(userId);
+    const missingId = "44444444-4444-4444-8444-444444444444";
+
+    await getTestDb()
+      .update(recipesTable)
+      .set({ version: edited.version + 1 })
+      .where(eq(recipesTable.id, edited.id));
+
+    const result = await deleteRecipesByIds([
+      { id: unchanged.id, version: unchanged.version },
+      { id: edited.id, version: edited.version },
+      { id: missingId, version: 1 },
+    ]);
+
+    expect(result.deletedIds.sort()).toEqual([unchanged.id, missingId].sort());
+    expect(result.staleIds).toEqual([edited.id]);
+
+    const left = await getTestDb().select({ id: recipesTable.id }).from(recipesTable);
+
+    expect(left.map((row) => row.id)).toContain(edited.id);
+    expect(left.map((row) => row.id)).not.toContain(unchanged.id);
   });
 });

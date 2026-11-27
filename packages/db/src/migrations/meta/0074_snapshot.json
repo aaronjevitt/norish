@@ -1,5 +1,5 @@
 {
-  "id": "123edda5-52b4-4b4e-a214-4a40acad379d",
+  "id": "2d3b429e-f331-4119-9d72-647f475e5746",
   "prevId": "0e182760-e035-432b-88f3-ddb190b2e18e",
   "version": "7",
   "dialect": "postgresql",
@@ -2137,12 +2137,6 @@
         },
         "description": {
           "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "image": {
-          "name": "image",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -6222,8 +6216,7 @@
         "Breakfast",
         "Lunch",
         "Dinner",
-        "Snack",
-        "Dessert"
+        "Snack"
       ]
     },
     "public.site_auth_token_type": {

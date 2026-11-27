@@ -20,7 +20,7 @@ import {
 } from "@norish/config/zod/server-config";
 import { getImageGenerationSweepCounts } from "@norish/db/repositories/recipes";
 import { getConfig, setConfig } from "@norish/db/repositories/server-config";
-import { enrollEnrichmentForAllRecipes } from "@norish/queue";
+import { addEnrichAllJob } from "@norish/queue";
 import {
   listModels,
   listTranscriptionModels,
@@ -150,9 +150,11 @@ const updateVideoConfig = adminProcedure
 
     // VideoConfig contains transcription API key, so mark as sensitive
     await setConfig(ServerConfigKeys.VIDEO_CONFIG, input, ctx.user.id, true, {
-      dropSecrets: providerChangedFrom(stored?.transcriptionProvider, input.transcriptionProvider)
-        ? ["transcriptionApiKey"]
-        : [],
+      dropSecrets:
+        input.transcriptionApiKey === "" ||
+        providerChangedFrom(stored?.transcriptionProvider, input.transcriptionProvider)
+          ? ["transcriptionApiKey"]
+          : [],
     });
     forgetKeyRejection(ServerConfigKeys.VIDEO_CONFIG);
 
@@ -162,7 +164,7 @@ const updateVideoConfig = adminProcedure
 /**
  * Update the Image Generation configuration block (ADR-0024): its own
  * provider, model, endpoint and key. Sensitive because of the key; an omitted
- * key preserves the stored one, exactly as the AI and video blocks do.
+ * key preserves the stored one and an empty one removes it, as in the video block.
  */
 const updateImageGenerationConfig = adminProcedure
   .input(ImageGenerationConfigSchema)
@@ -172,7 +174,10 @@ const updateImageGenerationConfig = adminProcedure
     const stored = await getConfig<ImageGenerationConfig>(ServerConfigKeys.IMAGE_GENERATION_CONFIG);
 
     await setConfig(ServerConfigKeys.IMAGE_GENERATION_CONFIG, input, ctx.user.id, true, {
-      dropSecrets: providerChangedFrom(stored?.provider, input.provider) ? ["apiKey"] : [],
+      dropSecrets:
+        input.apiKey === "" || providerChangedFrom(stored?.provider, input.provider)
+          ? ["apiKey"]
+          : [],
     });
     forgetKeyRejection(ServerConfigKeys.IMAGE_GENERATION_CONFIG);
 
@@ -238,7 +243,7 @@ const testAIEndpoint = adminProcedure
   .input(
     z.object({
       provider: AIConfigInputSchema.shape.provider,
-      endpoint: z.string().url().optional(),
+      endpoint: z.url().optional(),
       apiKey: z.string().optional(),
     })
   )
@@ -348,7 +353,9 @@ const listAvailableTranscriptionModels = adminProcedure
  * would turn "enrich what is missing" into "overwrite what the source said".
  */
 const enrichAllRecipes = adminProcedure
-  .input(z.object({ replaceExisting: z.boolean().default(false) }).default({}))
+  .input(
+    z.object({ replaceExisting: z.boolean().default(false) }).default({ replaceExisting: false })
+  )
   .mutation(async ({ input, ctx }) => {
     log.info(
       { userId: ctx.user.id, replaceExisting: input.replaceExisting },
@@ -362,17 +369,12 @@ const enrichAllRecipes = adminProcedure
       });
     }
 
-    const result = await enrollEnrichmentForAllRecipes(
-      {
-        userId: ctx.user.id,
-        householdKey: ctx.household?.id ?? "",
-      },
-      { replaceExisting: input.replaceExisting }
-    );
-
-    log.info({ ...result, replaceExisting: input.replaceExisting }, "Bulk enrichment jobs queued");
-
-    return result;
+    // A library-sized sweep outlives any proxy's timeout, so the worker runs it, not the request.
+    await addEnrichAllJob({
+      userId: ctx.user.id,
+      householdKey: ctx.household?.id ?? "",
+      replaceExisting: input.replaceExisting,
+    });
   });
 
 /**

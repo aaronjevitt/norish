@@ -1,14 +1,8 @@
-import type { NextRequest } from "next/server";
+import { serverPackage } from "@/lib/server-package";
 
-import { getActiveRecipeShareByToken } from "@norish/db/repositories/recipe-shares";
-
-export function isRecipeSharePagePath(pathname: string): boolean {
-  return pathname.startsWith("/share/");
-}
-
-export function shouldBypassAuthProxy(request: NextRequest): boolean {
-  return isRecipeSharePagePath(request.nextUrl.pathname);
-}
+const { getActiveRecipeShareByToken } = await serverPackage<
+  typeof import("@norish/db/repositories/recipe-shares")
+>("@norish/db/repositories/recipe-shares");
 
 export async function getSharedRecipeByToken(token: string) {
   return getActiveRecipeShareByToken(token, { touchLastAccessedAt: true });

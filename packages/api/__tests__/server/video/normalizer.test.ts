@@ -7,6 +7,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BUILT_IN_CATEGORIES } from "@norish/shared/lib/categories";
+
 const mocked = vi.hoisted(() => ({
   generateStructured: vi.fn(),
   shadowScore: vi.fn(),
@@ -61,8 +63,10 @@ const EXTRACTED = {
   totalTime: null,
   keywords: null,
   allergyIndications: [],
+  videoUrl: null,
   categories: [],
   nutrition: { calories: null, fat: null, carbs: null, protein: null },
+  sourceSystem: "metric",
   recipeIngredient: { metric: ["200 g spaghetti"], us: ["7 oz spaghetti"] },
   recipeInstructions: { metric: ["Boil the pasta."], us: ["Boil the pasta."] },
 };
@@ -78,13 +82,25 @@ const METADATA = {
 const TRANSCRIPT = "first, boil the water\n\n---\n\nQuick pesto.";
 
 beforeEach(() => {
-  vi.clearAllMocks();
   mocked.generateStructured.mockResolvedValue(EXTRACTED);
   mocked.shadowScore.mockResolvedValue(2);
   mocked.normalizeExtractionOutput.mockResolvedValue({ id: "recipe-1", name: "Pesto pasta" });
 });
 
 describe("extractRecipeFromVideo", () => {
+  it("offers the household's Categories as a section and holds the result to them", async () => {
+    const household = ["Breakfast", "Lunch", "Dinner", "Snack", "Drinks"];
+
+    await extractRecipeFromVideo(TRANSCRIPT, METADATA, "recipe-1", "https://v.test/1", household);
+
+    expect(mocked.generateStructured.mock.calls[0]?.[0].sections).toContain(
+      "HOUSEHOLD CATEGORIES:\n- Breakfast\n- Lunch\n- Dinner\n- Snack\n- Drinks"
+    );
+    expect(mocked.normalizeExtractionOutput.mock.calls[0]?.[1].householdCategories).toEqual(
+      household
+    );
+  });
+
   it("scores its own output against the transcript in shadow, and nothing acts on the score", async () => {
     mocked.shadowScore.mockResolvedValue(0);
 
@@ -92,7 +108,8 @@ describe("extractRecipeFromVideo", () => {
       TRANSCRIPT,
       METADATA,
       "recipe-1",
-      "https://www.instagram.com/reel/ABC123/"
+      "https://www.instagram.com/reel/ABC123/",
+      BUILT_IN_CATEGORIES
     );
 
     expect(mocked.shadowScore).toHaveBeenCalledWith({
@@ -107,13 +124,38 @@ describe("extractRecipeFromVideo", () => {
   it("refuses an empty shell before scoring or normalising anything", async () => {
     mocked.generateStructured.mockResolvedValue({
       ...EXTRACTED,
+      sourceSystem: "metric",
+      recipeIngredient: { metric: [], us: [] },
       recipeInstructions: { metric: [], us: [] },
     });
 
     await expect(
-      extractRecipeFromVideo(TRANSCRIPT, METADATA, "recipe-1", "https://example.com/v")
+      extractRecipeFromVideo(
+        TRANSCRIPT,
+        METADATA,
+        "recipe-1",
+        "https://example.com/v",
+        BUILT_IN_CATEGORIES
+      )
     ).rejects.toThrow(/missing required fields/);
     expect(mocked.shadowScore).not.toHaveBeenCalled();
     expect(mocked.normalizeExtractionOutput).not.toHaveBeenCalled();
+  });
+
+  it("keeps a recipe that states no steps (#646)", async () => {
+    const stepless = { ...EXTRACTED, recipeInstructions: { metric: [], us: [] } };
+
+    mocked.generateStructured.mockResolvedValue(stepless);
+
+    await expect(
+      extractRecipeFromVideo(
+        TRANSCRIPT,
+        METADATA,
+        "recipe-1",
+        "https://example.com/v",
+        BUILT_IN_CATEGORIES
+      )
+    ).resolves.toMatchObject({ id: "recipe-1" });
+    expect(mocked.normalizeExtractionOutput).toHaveBeenCalledWith(stepless, expect.anything());
   });
 });

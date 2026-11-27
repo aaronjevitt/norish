@@ -8,7 +8,10 @@
 import { z } from "zod";
 
 import type { FullRecipeDTO, RecipeDashboardDTO } from "@norish/shared/contracts";
-import type { RecipeEnrichmentLifecycleEventDto } from "@norish/shared/lib/recipe-enrichment";
+import type {
+  RecipeEnrichmentKind,
+  RecipeEnrichmentLifecycleEventDto,
+} from "@norish/shared/lib/recipe-enrichment";
 import { RecipeShareLifecycleEventSchema } from "@norish/shared/contracts/zod/recipe-shares";
 
 import { defineRealtimeCatalogue } from "./catalogue";
@@ -30,6 +33,16 @@ export const RecipeShareEventSchema = z.object({
 
 export type RecipeShareEvent = z.infer<typeof RecipeShareEventSchema>;
 
+/** The `failed` reason of an import whose page is clearly not a recipe, which clients translate. */
+export const NOT_A_RECIPE_REASON = "This page doesn't look like a recipe.";
+
+/** The `failed` reason of an import whose page held no recipe markup the parser could read. */
+export const NO_RECIPE_FOUND_REASON = "Page does not appear to contain a recipe.";
+
+/** The `failed` reason of an import of a private address the administrator does not allow. */
+export const PRIVATE_ADDRESS_REASON =
+  "Imports from private network addresses are not allowed on this server.";
+
 export const recipesRealtime = defineRealtimeCatalogue("recipe", {
   // z.custom: RecipeDashboardDTO has no standalone zod schema yet.
   created: { scope: "policy", payload: z.custom<{ recipe: RecipeDashboardDTO }>() },
@@ -41,6 +54,8 @@ export const recipesRealtime = defineRealtimeCatalogue("recipe", {
       recipe: RecipeDashboardDTO;
       pendingRecipeId?: string;
       toast?: "imported";
+      /** Import triage scored the parse as possibly incomplete */
+      incomplete?: boolean;
     }>(),
   },
   /** One event for every share lifecycle transition; `kind` says which. */
@@ -48,9 +63,16 @@ export const recipesRealtime = defineRealtimeCatalogue("recipe", {
   // z.custom: FullRecipeDTO has no standalone zod schema yet.
   updated: {
     scope: "policy",
-    payload: z.custom<{ recipe: FullRecipeDTO; source?: "enrichment" }>(),
+    // An enrichment's update names its kind.
+    payload: z.custom<{
+      recipe: FullRecipeDTO;
+      source?: "enrichment";
+      kind?: RecipeEnrichmentKind;
+    }>(),
   },
-  deleted: { scope: "policy", payload: z.object({ id: z.string() }) },
+  deleted: { scope: "policy", payload: z.object({ ids: z.array(z.string()) }) },
+  /** The caller's delete found these recipes edited elsewhere, so they were kept. */
+  deleteKept: { scope: "user", payload: z.object({ ids: z.array(z.string()) }) },
   // z.custom: FullRecipeDTO has no standalone zod schema yet.
   converted: { scope: "policy", payload: z.custom<{ recipe: FullRecipeDTO }>() },
   failed: {

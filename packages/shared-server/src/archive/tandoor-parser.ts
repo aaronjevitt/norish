@@ -2,12 +2,12 @@ import JSZip from "jszip";
 import { z } from "zod";
 
 import { FullRecipeInsertSchema } from "@norish/db";
-import { matchCategory } from "@norish/shared-server/ai/enrichment/category-matcher";
 import { saveImageBytes } from "@norish/shared-server/media/storage";
-import { FullRecipeInsertDTO, RecipeCategory } from "@norish/shared/contracts";
+import { FullRecipeInsertDTO } from "@norish/shared/contracts";
+import { sortSourceCategories } from "@norish/shared/lib/category-matcher";
 import { inferSystemUsedFromParsed } from "@norish/shared/lib/determine-recipe-system";
 
-import { sumMinutes, withLineFoodTexts } from "./parser-helpers";
+import { galleryOf, sumMinutes, withLineFoodTexts } from "./parser-helpers";
 
 // Zod schemas for Tandoor recipe structure
 const TandoorFoodSchema = z.object({
@@ -208,7 +208,8 @@ function renderTandoorTemplate(instruction: string, ingredients: TandoorIngredie
 export async function parseTandoorRecipeToDTO(
   json: TandoorRecipe,
   recipeId: string,
-  imageBuffer?: Buffer
+  imageBuffer: Buffer | undefined,
+  householdCategories: readonly string[]
 ): Promise<FullRecipeInsertDTO> {
   // Validate against schema
   const validated = TandoorRecipeSchema.parse(json);
@@ -315,13 +316,7 @@ export async function parseTandoorRecipeToDTO(
       .filter((value) => value.length > 0)
   );
 
-  const categories = Array.from(
-    new Set(
-      categoryCandidates
-        .map((value) => matchCategory(value))
-        .filter((category): category is RecipeCategory => Boolean(category))
-    )
-  );
+  const { categories } = sortSourceCategories(categoryCandidates, householdCategories);
 
   // Calculate total time
   const parseTime = (val: number | null | undefined): number | undefined => {
@@ -341,7 +336,7 @@ export async function parseTandoorRecipeToDTO(
     id: recipeId,
     name: name,
     url: validated.source_url || undefined,
-    image: image || undefined,
+    images: galleryOf(image),
     description: validated.description || undefined,
     servings: validated.servings || undefined,
     systemUsed: systemUsed,
@@ -351,7 +346,7 @@ export async function parseTandoorRecipeToDTO(
     steps: steps,
     tags: tags,
     categories: categories,
-  } as FullRecipeInsertDTO;
+  };
 
   // Validate against our schema
   const parsed = FullRecipeInsertSchema.safeParse(dto);

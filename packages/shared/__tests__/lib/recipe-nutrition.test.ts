@@ -14,7 +14,7 @@ import type {
   NutritionSource,
   Per100g,
 } from "@norish/shared/contracts/ingredient-nutrition";
-import type { NutritionLine } from "@norish/shared/lib/recipe-nutrition";
+import type { NutritionGapEstimate, NutritionLine } from "@norish/shared/lib/recipe-nutrition";
 import defaultUnits from "@norish/config/units.default.json";
 import {
   bracketedGrams,
@@ -22,6 +22,8 @@ import {
   nutritionLinesOf,
   seasoningPhrases,
   suppliesNutrition,
+  withStatedExtras,
+  workedOutSources,
   workOutNutrition,
 } from "@norish/shared/lib/recipe-nutrition";
 
@@ -343,6 +345,25 @@ describe("workOutNutrition", () => {
     ).toMatchObject({ perServing: { calories: 360 }, credits: [], household: true });
   });
 
+  it("counts AI's estimate as borrowed, credited to no dataset and no household", () => {
+    const estimated = new Map(NUTRITION);
+
+    estimated.set("rice", {
+      numbers: fact(per100g(350, 1, 78, 7), { kind: "ai" }),
+      pieceWeight: null,
+      density: null,
+    });
+
+    expect(
+      workOutNutrition({
+        lines: [line(100, "gram", "rice")],
+        servings: 1,
+        nutrition: estimated,
+        seasoning: phrases,
+      })
+    ).toMatchObject({ estimated: true, credits: [], household: false });
+  });
+
   describe("with the language model's estimate of the lines left out", () => {
     const oil = line(null, null, "olive-oil", "olive oil for frying");
     const brandy = line(50, "milliliter", "brandy", "brandy");
@@ -383,7 +404,7 @@ describe("workOutNutrition", () => {
           seasoning: phrases,
           estimate: { lines: [share(oil, 100, 10)] },
         }).perServing
-      ).toEqual({ calories: 100, fat: 10, carbs: 1, protein: 0 });
+      ).toEqual({ calories: 100, fat: 10, carbs: 1, protein: 0, extras: {} });
     });
 
     it("keeps the other lines' shares once a household's correction counts one of them", () => {
@@ -491,6 +512,37 @@ describe("a recipe's lines and supplied numbers", () => {
     ]);
   });
 
+  it("counts an or line as its first food, and an and line as each food at the full amount", () => {
+    const joined = (joined: "together" | "alternatives", id: string) => ({
+      id,
+      ingredientName: `100 g rice ${joined === "together" ? "en" : "of"} onion`,
+      ingredientId: "rice",
+      joined,
+      foods: [
+        { ingredientId: "rice", name: "rice" },
+        { ingredientId: "onion", name: "onion" },
+      ],
+      amount: 100,
+      unit: "gram",
+      systemUsed: "metric",
+    });
+    const lines = nutritionLinesOf({
+      ...recipe,
+      servings: 1,
+      recipeIngredients: [joined("alternatives", "d"), joined("together", "e")],
+    });
+
+    expect(lines).toEqual([
+      { id: "d", name: "rice", amount: 100, unit: "gram", ingredientId: "rice" },
+      { id: "e", name: "rice", amount: 100, unit: "gram", ingredientId: "rice" },
+      { id: "e:1", name: "onion", amount: 100, unit: "gram", ingredientId: "onion" },
+    ]);
+    expect(
+      workOutNutrition({ lines, servings: 1, nutrition: NUTRITION, seasoning: [] }).perServing
+        ?.calories
+    ).toBe(350 + 350 + 40);
+  });
+
   it("takes any value the recipe supplies as the whole group, and works nothing out beside it", () => {
     expect(suppliesNutrition(recipe)).toBe(false);
     expect(suppliesNutrition({ ...recipe, calories: 320 })).toBe(true);
@@ -514,5 +566,87 @@ describe("bracketedGrams", () => {
     expect(bracketedGrams("coconut milk (15 fl oz)")).toBeNull();
     expect(bracketedGrams("(4) zoete aardappelen")).toBeNull();
     expect(bracketedGrams("onions (red)")).toBeNull();
+  });
+});
+
+describe("workedOutSources", () => {
+  it("names the datasets, then the household's numbers", () => {
+    expect(
+      workedOutSources({ credits: ["ciqual", "usda"], household: true }, "Your numbers")
+    ).toEqual(["CIQUAL 2025", "USDA FoodData Central", "Your numbers"]);
+    expect(workedOutSources({ credits: [], household: false }, "Your numbers")).toEqual([]);
+  });
+});
+
+describe("workOutNutrition's other nutrients", () => {
+  const lentils = line(300, "gram", "lentils");
+  const rice = line(100, "gram", "rice");
+  const mystery = line(1, "piece", "mystery");
+  const nutrition = new Map<string, IngredientNutrition>([
+    [
+      "lentils",
+      {
+        numbers: fact(
+          { ...per100g(116, 0.4, 20, 9), extras: { fiber: 8, sodium: 2 } },
+          ciqual("Lentils, boiled")
+        ),
+        pieceWeight: null,
+        density: null,
+      },
+    ],
+    ["rice", NUTRITION.get("rice")!],
+  ]);
+  const work = (lines: NutritionLine[], estimate: NutritionGapEstimate | null = null) =>
+    workOutNutrition({ lines, servings: 2, nutrition, seasoning: phrases, estimate });
+
+  it("sums each nutrient the lines' foods know, per serving, with the share of the weight that knew it", () => {
+    const result = work([lentils, rice]);
+
+    expect(result.perServing?.extras).toEqual({ fiber: 12, sodium: 3 });
+    // The rice knows neither, so a quarter of the counted weight is missing from both.
+    expect(result.extrasCoverage).toEqual({ fiber: 0.75, sodium: 0.75 });
+  });
+
+  it("adds the model's share of a line left out to the nutrients it estimated", () => {
+    const share = {
+      key: lineKey(mystery),
+      calories: 20,
+      fat: 0,
+      carbs: 4,
+      protein: 0,
+      extras: { fiber: 1.5 },
+    };
+    const result = work([lentils, mystery], { lines: [share] });
+
+    expect(result.perServing?.extras).toEqual({ fiber: 13.5, sodium: 3 });
+    expect(result.extrasCoverage).toEqual({ fiber: 1, sodium: 1 });
+  });
+
+  it("says nothing of a nutrient no line knows: unknown, not zero", () => {
+    const result = work([rice]);
+
+    expect(result.perServing?.extras).toEqual({});
+    expect(result.extrasCoverage).toEqual({});
+  });
+});
+
+describe("withStatedExtras", () => {
+  it("lets each extra the recipe states win, known in full, beside the lines' others", () => {
+    const worked = {
+      perServing: { calories: 1, fat: 0, carbs: 0, protein: 0, extras: { fiber: 2, sugars: 3 } },
+      extrasCoverage: { fiber: 0.5, sugars: 0.8 },
+    };
+
+    expect(withStatedExtras({ fiber: 9, sodium: "x" }, worked)).toEqual({
+      nutritionExtras: { fiber: 9, sugars: 3 },
+      extrasCoverage: { fiber: 1, sugars: 0.8 },
+    });
+  });
+
+  it("is the stated extras alone where nothing was worked out", () => {
+    expect(withStatedExtras({ fiber: 9 }, null)).toEqual({
+      nutritionExtras: { fiber: 9 },
+      extrasCoverage: { fiber: 1 },
+    });
   });
 });

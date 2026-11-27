@@ -29,18 +29,17 @@
     "goHome": "Zur Startseite",
     "test": "Testen",
     "format": "Formatieren",
-    "restoreDefaults": "Auf Standard zurücksetzen",
     "saveChanges": "Änderungen speichern"
   },
   "secret": {
     "reveal": "Geheimnis anzeigen",
     "hide": "Geheimnis verbergen",
+    "clear": "Gespeicherten Wert entfernen",
     "keepsCurrent": "Lassen Sie das Feld leer, um den gespeicherten Wert zu behalten."
   },
   "status": {
     "loading": "Wird geladen...",
     "saving": "Wird gespeichert...",
-    "deleting": "Wird gelöscht...",
     "error": "Fehler",
     "success": "Erfolg",
     "noResults": "Keine Ergebnisse gefunden",
@@ -58,22 +57,19 @@
     "searchTags": "Tags durchsuchen",
     "favoritesAndRating": "Favoriten & Bewertung",
     "favorites": "Favoriten",
+    "pantry": "Vorratskammer",
+    "pantryOnly": "Zutaten zu Hause",
     "cookingTime": "Kochzeit",
     "cookingTimeUnder15": "<15 Min",
     "cookingTimeUnder30": "<30 Min",
     "cookingTimeUnder60": "<60 Min",
     "cookingTimeUnder120": "<120 Min",
     "categories": "Kategorien",
-    "category": {
-      "breakfast": "Frühstück",
-      "lunch": "Mittagessen",
-      "dinner": "Abendessen",
-      "snack": "Snack",
-      "dessert": "Dessert"
-    },
     "sortByTitle": "Titel",
     "sortByDate": "Datum",
-    "clearFilters": "Filter löschen"
+    "clearFilters": "Filter löschen",
+    "minRating": "Mindestbewertung",
+    "minRatingStars": "Mindestens {count} von 5"
   },
   "time": {
     "minutes": "Min",
@@ -81,7 +77,8 @@
   },
   "validation": {
     "required": "Dieses Feld ist erforderlich",
-    "invalidUrl": "Bitte gib eine gültige URL ein"
+    "invalidUrl": "Bitte gib eine gültige URL ein",
+    "invalidEmail": "Bitte geben Sie eine gültige E-Mail-Adresse ein"
   },
   "errors": {
     "operationFailed": "Vorgang fehlgeschlagen",
@@ -97,12 +94,9 @@
   },
   "connection": {
     "connecting": "Verbindung zu Norish wird hergestellt...",
-    "checkInternet": "Bitte überprüfen Sie Ihre Internetverbindung",
-    "offlineBanner": "Sie sind offline, zwischengespeicherte Daten werden angezeigt",
-    "serverUnreachableBanner": "Der Norish-Server ist nicht erreichbar, zwischengespeicherte Daten werden angezeigt",
     "live": "Verbunden",
     "offline": "Offline",
-    "openDetails": "Connection details"
+    "openDetails": "Verbindungsdetails"
   },
   "language": {
     "title": "Sprache"
@@ -112,6 +106,11 @@
     "title": "Nora ist verwirrt.",
     "message": "Sie schnüffelt herum, um herauszufinden, wohin Sie wollten.",
     "imageAlt": "Nora schaut verwirrt"
+  },
+  "errorPage": {
+    "title": "Etwas ist schiefgelaufen.",
+    "message": "Norish ist auf dieser Seite auf einen Fehler gestoßen.",
+    "retry": "Erneut versuchen"
   },
   "import": {
     "url": {
@@ -140,7 +139,7 @@
       "title": "Aus Bild importieren",
       "dropzone": "Bilder hier ablegen oder klicken zum Durchsuchen",
       "paste": "zum Einfügen",
-      "formats": "Unterstützt JPG, PNG, WebP. Max 10 MB pro Datei.",
+      "formats": "Unterstützt JPG, PNG, WebP, PDF. Max 10 MB pro Datei.",
       "invalidType": "Ungültiger Dateityp",
       "notSupported": "{name} ist kein unterstütztes Bildformat",
       "tooLarge": "Datei zu groß",
@@ -151,10 +150,7 @@
       "analyzing": "Bilder werden analysiert, bitte warten...",
       "failed": "Import fehlgeschlagen",
       "selectedCount": "{count} Bilder ausgewählt - werden als ein Rezept kombiniert",
-      "library": "Mediathek",
-      "takePhoto": "Foto aufnehmen",
-      "counter": "{count} / {max} Fotos",
-      "importFromCount": "Importieren von {count, plural, one {# Foto} other {# Fotos}}"
+      "library": "Mediathek"
     },
     "menu": {
       "description": "Importieren Sie per URL, scannen Sie ein Foto oder beginnen Sie von Grund auf."
@@ -179,16 +175,21 @@
     "daily": "Täglich",
     "weekly": "Wöchentlich",
     "monthly": "Monatlich",
+    "yearly": "Jährlich",
     "day": "Tag",
     "days": "Tage",
     "week": "Woche",
     "weeks": "Wochen",
     "month": "Monat",
     "months": "Monate",
+    "year": "Jahr",
+    "years": "Jahre",
     "next": "Nächste:",
-    "every": "Jeden/Jede",
-    "everyOther": "Jeden zweiten/Jede zweite",
-    "on": "am",
+    "everyDay": "{interval, plural, =1 {Jeden Tag} =2 {Jeden zweiten Tag} other {Alle # Tage}}",
+    "everyWeek": "{interval, plural, =1 {Jede Woche} =2 {Jede zweite Woche} other {Alle # Wochen}}",
+    "everyMonth": "{interval, plural, =1 {Jeden Monat} =2 {Jeden zweiten Monat} other {Alle # Monate}}",
+    "everyYear": "{interval, plural, =1 {Jedes Jahr} =2 {Jedes zweite Jahr} other {Alle # Jahre}}",
+    "onWeekday": "{repeat} am {weekday}",
     "today": "heute",
     "tomorrow": "morgen",
     "weekdays": {
@@ -215,66 +216,67 @@
   },
   "timer": {
     "done": "Fertig",
+    "paused": "Pausiert",
     "done_action": "Fertig",
     "one": "Timer",
     "other": "Timer",
     "label_one": "1 Timer",
     "label_other": "{count} Timer",
-    "notification_title": "Timer abgelaufen",
-    "notification_body": "{label} ist fertig!",
+    "notification_body": "Timer abgelaufen",
     "notifications_disabled": "Benachrichtigungen sind deaktiviert",
-    "notifications_disabled_hint": "Aktivieren Sie Benachrichtigungen in Ihren Browser-Einstellungen, um Hinweise zu erhalten, wenn Timer im Hintergrund ablaufen."
+    "notifications_disabled_hint": "Aktivieren Sie Benachrichtigungen in Ihren Browser-Einstellungen, um Hinweise zu erhalten, wenn Timer im Hintergrund ablaufen.",
+    "more": "+{count} weitere"
   },
   "offlineStatus": {
-    "title": "Connection & offline",
+    "title": "Verbindung & Offline-Modus",
     "connection": {
-      "heading": "Connection",
-      "live": "Live",
+      "heading": "Verbindung",
+      "live": "Verbunden",
       "offline": "Offline",
-      "forced": "Offline (forced)",
-      "liveDescription": "Connected to Norish. Changes sync as you make them.",
-      "offlineDescription": "Can't reach Norish. Showing cached data; changes are queued and sync when you're back.",
-      "forcedDescription": "Offline is forced for development. The backend is reachable but every request is blocked.",
+      "forced": "Offline (erzwungen)",
+      "liveDescription": "Mit Norish verbunden. Änderungen werden sofort synchronisiert.",
+      "offlineDescription": "Norish ist nicht erreichbar. Zwischengespeicherte Daten werden angezeigt; Änderungen werden vorgemerkt und synchronisiert, sobald Sie wieder online sind.",
+      "forcedDescription": "Der Offline-Modus ist für die Entwicklung erzwungen. Das Backend ist erreichbar, aber jede Anfrage wird blockiert.",
       "devBadge": "dev"
     },
     "cache": {
-      "heading": "Offline cache",
-      "recipes": "Recipes",
+      "heading": "Offline-Speicher",
+      "recipes": "Rezepte",
       "cookbooks": "Kochbücher",
-      "groceries": "Groceries",
-      "stores": "Stores",
-      "planned": "This week",
-      "dataAge": "Data from {when}",
-      "dataAgeUnknown": "Not warmed yet",
-      "wipe": "Clear cached data",
-      "wipeConfirmBody": "Remove the offline copy of your recipes, groceries, stores and plan? Your queued changes are kept.",
-      "wipeConfirmOfflineBody": "You're offline — clearing now leaves nothing to show until you reconnect. Your queued changes are kept.",
-      "wipeConfirm": "Clear",
-      "wipeCancel": "Keep"
+      "groceries": "Einkäufe",
+      "stores": "Geschäfte",
+      "planned": "Diese Woche",
+      "dataAge": "Stand: {when}",
+      "dataAgeUnknown": "Noch nicht zwischengespeichert",
+      "wipe": "Zwischengespeicherte Daten löschen",
+      "wipeConfirmBody": "Die Offline-Kopie Ihrer Rezepte, Einkäufe, Geschäfte und Planung entfernen? Ihre ausstehenden Änderungen bleiben erhalten.",
+      "wipeConfirmOfflineBody": "Sie sind offline. Wenn Sie jetzt löschen, wird bis zur erneuten Verbindung nichts angezeigt. Ihre ausstehenden Änderungen bleiben erhalten.",
+      "wipeConfirm": "Löschen",
+      "wipeCancel": "Behalten"
     },
     "outbox": {
-      "heading": "Queued changes",
-      "empty": "Nothing queued — everything's synced.",
-      "pending": "{count, plural, =0 {No changes waiting} one {# change waiting} other {# changes waiting}}",
-      "syncing": "{count, plural, =0 {Syncing} one {Syncing # change} other {Syncing # changes}}",
-      "syncNow": "Sync now",
-      "retryAll": "Retry all",
-      "discardAll": "Discard all",
-      "discardConfirmBody": "{count, plural, one {Permanently discard # queued change? It won't be sent.} other {Permanently discard # queued changes? They won't be sent.}}",
-      "discardConfirm": "Discard",
-      "discardCancel": "Keep",
+      "heading": "Ausstehende Änderungen",
+      "empty": "Nichts ausstehend, alles ist synchronisiert.",
+      "pending": "{count, plural, =0 {Keine ausstehenden Änderungen} one {# Änderung ausstehend} other {# Änderungen ausstehend}}",
+      "syncing": "{count, plural, =0 {Wird synchronisiert} one {# Änderung wird synchronisiert} other {# Änderungen werden synchronisiert}}",
+      "syncNow": "Jetzt synchronisieren",
+      "retryAll": "Alle erneut versuchen",
+      "discardAll": "Alle verwerfen",
+      "discardConfirmBody": "{count, plural, one {# ausstehende Änderung endgültig verwerfen? Sie wird nicht gesendet.} other {# ausstehende Änderungen endgültig verwerfen? Sie werden nicht gesendet.}}",
+      "discardConfirm": "Verwerfen",
+      "discardCancel": "Behalten",
       "status": {
-        "pending": "Syncing",
-        "parked": "Needs attention",
-        "conflicted": "Conflict"
+        "pending": "Wird synchronisiert",
+        "parked": "Erfordert Aufmerksamkeit",
+        "conflicted": "Konflikt"
       }
     },
     "devToggle": {
-      "heading": "Developer",
-      "force": "Force offline",
-      "description": "Blocks the backend transport to exercise the offline runtime. Dev builds only.",
-      "on": "On",
-      "off": "Off"
+      "heading": "Entwickler",
+      "force": "Offline erzwingen",
+      "description": "Blockiert den Backend-Transport, um die Offline-Laufzeit zu testen. Nur in Dev-Builds.",
+      "on": "Ein",
+      "off": "Aus"
     }
   },
   "offlineFallback": {
@@ -289,14 +291,30 @@
     "title": "Sie sind offline",
     "description": "In der Warteschlange — Norish schließt dies automatisch ab, sobald Sie wieder online sind."
   },
+  "changedElsewhere": {
+    "title": "Nicht gespeichert: Es wurde zuerst anderswo geändert"
+  },
   "storageUnavailable": {
-    "title": "Start nicht möglich",
-    "description": "Norish konnte den sicheren Speicher nicht lesen und weiß daher nicht, zu welchem Server diese App gehört. Es wurde nichts geändert. Versuchen Sie es erneut oder starten Sie die App neu.",
-    "detailsLabel": "Technische Details"
+    "title": "Speicher nicht verfügbar",
+    "description": "Norish konnte den Schlüsselbund dieses iPhones nicht lesen.",
+    "badgeLabel": "Speicher nicht verfügbar. Tippen Sie, um die Animation zu wiederholen."
   },
   "aiKeyRejected": {
     "title": "Ein KI-Schlüssel funktioniert nicht mehr",
     "description": "Der Anbieter lehnt den API-Schlüssel für {blocks} seit {since} ab. Speichern Sie einen neuen Schlüssel, damit diese KI-Funktionen wieder laufen.",
+    "openSettings": "Einstellungen öffnen"
+  },
+  "household": {
+    "adminTransferred": "Admin übertragen an {name}",
+    "unknownMember": "Unbekannt",
+    "removedTitle": "Aus dem Haushalt entfernt",
+    "removedDescription": "Ein Admin hat Sie aus dem Haushalt entfernt."
+  },
+  "photos": {
+    "pickFailedTitle": "Foto konnte nicht gewählt werden",
+    "pickFailedMessage": "Versuchen Sie es erneut oder wählen Sie ein anderes Foto.",
+    "cameraDeniedTitle": "Kamerazugriff ist ausgeschaltet",
+    "cameraDeniedMessage": "Erlauben Sie den Kamerazugriff in den Einstellungen, um ein Foto aufzunehmen.",
     "openSettings": "Einstellungen öffnen"
   }
 }

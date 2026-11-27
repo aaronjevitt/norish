@@ -3,7 +3,9 @@
 import { useState } from "react";
 import Panel from "@/components/Panel/Panel";
 import { useIsMobile } from "@/hooks/use-is-mobile";
-import { OFFLINE_FORCED_AVAILABLE } from "@/lib/connectivity";
+import { usePending } from "@/hooks/use-pending";
+import { OFFLINE_FORCED_AVAILABLE, switchOfflineForced } from "@/lib/connectivity/forced-offline";
+import { offlineEngine } from "@/lib/offline/engine";
 import {
   ArrowPathIcon,
   BookmarkSquareIcon,
@@ -14,10 +16,10 @@ import {
   TrashIcon,
 } from "@heroicons/react/16/solid";
 import { Button, Modal } from "@heroui/react";
-import { useFormatter, useTranslations } from "next-intl";
+import { useFormatter, useNow, useTranslations } from "next-intl";
 
-import type { OfflineStatus } from "./use-offline-status";
-import { useOfflineStatus } from "./use-offline-status";
+import type { OfflineStatus } from "@norish/shared-react/offline/react";
+import { useOfflineStatus } from "@norish/shared-react/offline/react";
 
 interface OfflineStatusModalProps {
   isOpen: boolean;
@@ -34,9 +36,7 @@ export function OfflineStatusModal({ isOpen, onOpenChange }: OfflineStatusModalP
   const t = useTranslations("common.offlineStatus");
   const isMobile = useIsMobile();
 
-  // Only mount the body — and thus the data layer (useTRPC, the Outbox
-  // subscription, the cache reads) — while the modal is open, so a closed modal
-  // costs nothing and doesn't depend on the tRPC provider being present.
+  // The body holds the tRPC reads and Outbox subscription, so it mounts only while open.
   const body = isOpen ? <OfflineStatusBody /> : null;
 
   if (isMobile) {
@@ -64,7 +64,7 @@ export function OfflineStatusModal({ isOpen, onOpenChange }: OfflineStatusModalP
 }
 
 function OfflineStatusBody() {
-  const status = useOfflineStatus();
+  const status = useOfflineStatus(offlineEngine);
 
   return (
     <div className="flex flex-col gap-6">
@@ -100,16 +100,10 @@ function ConfirmInline({
   onCancel,
   onConfirm,
 }: ConfirmInlineProps) {
-  const [busy, setBusy] = useState(false);
+  const [busy, whileBusy] = usePending();
 
   const confirm = async () => {
-    setBusy(true);
-
-    try {
-      await onConfirm();
-    } finally {
-      setBusy(false);
-    }
+    await whileBusy(() => onConfirm());
   };
 
   return (
@@ -152,6 +146,8 @@ function ConnectionSection({ status }: { status: OfflineStatus }) {
 function CacheSection({ status }: { status: OfflineStatus }) {
   const t = useTranslations("common.offlineStatus.cache");
   const format = useFormatter();
+  // relativeTime needs a clock; this one moves on each minute.
+  const now = useNow({ updateInterval: 60_000 });
   const { counts } = status;
   const [confirming, setConfirming] = useState(false);
 
@@ -184,7 +180,7 @@ function CacheSection({ status }: { status: OfflineStatus }) {
       {status.isOffline ? (
         <p className="text-muted text-xs">
           {status.lastWarmedAt
-            ? t("dataAge", { when: format.relativeTime(new Date(status.lastWarmedAt)) })
+            ? t("dataAge", { when: format.relativeTime(new Date(status.lastWarmedAt), now) })
             : t("dataAgeUnknown")}
         </p>
       ) : null}
@@ -317,7 +313,7 @@ function DevToggleSection({ status }: { status: OfflineStatus }) {
         <Button
           size="sm"
           variant={status.isForced ? "danger" : "tertiary"}
-          onPress={() => status.setForcedOffline(!status.isForced)}
+          onPress={() => switchOfflineForced(!status.isForced)}
         >
           {status.isForced ? t("on") : t("off")}
         </Button>
